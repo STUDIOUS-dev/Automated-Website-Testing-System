@@ -1,0 +1,42 @@
+# Environment Variables (never commit real .env)
+.env
+*.env
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+*.egg-info/
+dist/
+build/
+
+# Playwright / Test artifacts
+test-results/
+screenshots/
+playwright-report/
+
+# Pytest
+.pytest_cache/
+
+# Node
+node_modules/
+
+# IDE
+.vscode/
+.idea/
+
+# Generated / Scratch Files
+generated_test_script.py
+models.txt
+
+# Presentation / one-off notebooks
+*Presentation*.md
+*PRESENTATION*.md
+langgraph_agent1.ipynb
+PRESENTATION_CONTENT.md
+
+# OS
+.DS_Store
+Thumbs.db
