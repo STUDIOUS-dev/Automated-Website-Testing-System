@@ -95,10 +95,6 @@ Output format:
 ]
 """
 
-# ==================================================
-# HELPERS
-# ==================================================
-
 def clean_json_output(text: str) -> str:
     """Remove accidental markdown/code fences."""
     text = text.strip()

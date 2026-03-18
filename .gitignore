@@ -1,13 +1,18 @@
-# Environment Variables
+# Environment Variables (never commit real .env)
 .env
+*.env
 
 # Python
 __pycache__/
 *.py[cod]
 *$py.class
 venv/
+.venv/
+*.egg-info/
+dist/
+build/
 
-# Playwright
+# Playwright / Test artifacts
 test-results/
 screenshots/
 playwright-report/
@@ -15,17 +20,23 @@ playwright-report/
 # Pytest
 .pytest_cache/
 
-# Node (if applicable)
+# Node
 node_modules/
 
 # IDE
 .vscode/
 .idea/
 
-# Generated Files (optional, usually you don't commit these)
+# Generated / Scratch Files
 generated_test_script.py
+models.txt
 
-# Unnecessary files
+# Presentation / one-off notebooks
 *Presentation*.md
 *PRESENTATION*.md
 langgraph_agent1.ipynb
+PRESENTATION_CONTENT.md
+
+# OS
+.DS_Store
+Thumbs.db

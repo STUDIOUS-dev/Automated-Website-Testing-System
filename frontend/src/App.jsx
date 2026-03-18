@@ -64,7 +64,7 @@ function App() {
           <div className="nav-logo"></div>
           <div className="nav-brand-text">
             <span className="nav-brand-name">Web_Test_Agent</span>
-            <span className="nav-brand-sub">by Abhay</span>
+            <span className="nav-brand-sub">by Team</span>
           </div>
         </div>
       </nav>

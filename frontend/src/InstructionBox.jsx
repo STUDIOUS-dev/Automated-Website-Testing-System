@@ -180,7 +180,13 @@ function InstructionBox() {
                     {/* Suggestions Dropdown */}
                     {showSuggestions && !instruction.trim() && (
                         <div className="suggestions-dropdown">
-                            <div className="suggestions-title">💡 Try an example:</div>
+                            <div className="suggestions-title">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{verticalAlign:'middle',marginRight:'5px'}}>
+                                    <line x1="9" y1="18" x2="15" y2="18"/><line x1="10" y1="22" x2="14" y2="22"/>
+                                    <path d="M15.09 14c.18-.98.65-1.74 1.41-2.5A4.65 4.65 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .23 1.9 1 2.5.75.8 1.23 1.52 1.41 2.5"/>
+                                </svg>
+                                Try an example:
+                            </div>
                             <div className="suggestions-grid">
                                 {EXAMPLE_COMMANDS.map((cmd, idx) => (
                                     <button

@@ -105,13 +105,13 @@ Update CSS variables in `frontend/src/index.css`.
 └── Documentation/        # Guides and docs
 ```
 
-## 🤝 Contributing
+## <img src="assets/icons/tools.svg" alt="Contributing" width="18" height="18"> Contributing
 Contributions are welcome! Please ensure:
 - Code follows existing style
 - Tests pass
 - Documentation is updated
 
-## 📜 License
+## <img src="assets/icons/book.svg" alt="License" width="18" height="18"> License
 Educational purposes.
 
 ---

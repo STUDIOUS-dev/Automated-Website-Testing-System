@@ -1,10 +1,3 @@
-"""
-FastAPI backend for the Automated Website Testing GUI.
-
-Provides a REST API that accepts login credentials and a target URL,
-runs a Playwright-based test via a LangGraph agent, and returns
-status, screenshot URL, generated code, and step-by-step details.
-"""
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from typing import Optional, List
