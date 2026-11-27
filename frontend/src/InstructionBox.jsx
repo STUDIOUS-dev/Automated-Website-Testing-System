@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import './InstructionBox.css';
+import { postJson, assetUrl } from './api';
 
 const EXAMPLE_COMMANDS = [
     { label: "Add 2 iPhones to cart", icon: "" },
@@ -80,28 +81,13 @@ function InstructionBox() {
         setFeedbackVisible(false);
 
         try {
-            const response = await fetch('http://localhost:8000/api/run-instruction', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    instruction: instruction.trim(),
-                    url: url.trim(),
-                }),
+            const data = await postJson('/api/run-instruction', {
+                instruction: instruction.trim(),
+                url: url.trim(),
             });
-
-            if (!response.ok) {
-                const errData = await response.json().catch(() => ({}));
-                throw new Error(errData.detail || `Server error: ${response.statusText}`);
-            }
-
-            const data = await response.json();
             setResult(data);
         } catch (err) {
-            if (err.message === 'Failed to fetch') {
-                setError('Cannot connect to the backend server. Make sure it is running on http://localhost:8000');
-            } else {
-                setError(err.message);
-            }
+            setError(err.message);
         } finally {
             setLoading(false);
         }
@@ -324,7 +310,7 @@ function InstructionBox() {
                     {result.screenshot_url && (
                         <div className="instruction-screenshot">
                             <h4>Screenshot</h4>
-                            <img src={result.screenshot_url} alt="Instruction result" />
+                            <img src={assetUrl(result.screenshot_url)} alt="Instruction result" />
                         </div>
                     )}
 

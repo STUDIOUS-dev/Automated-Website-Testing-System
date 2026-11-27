@@ -1,18 +1,18 @@
 from typing import Dict, List
-from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.messages import HumanMessage
+
+import config
+from llm_utils import response_text
 
 class LLMAssertionGenerator:
     """
     Uses Gemini LLM to generate Playwright assertions
     from natural language expectations.
     """
-    def __init__(self, api_key: str):
-        self.llm = ChatGoogleGenerativeAI(
-            model="gemini-1.5-flash",
-            google_api_key=api_key,
-            temperature=0.2
-        )
+    def __init__(self):
+        # Uses the same configured model as the rest of the app
+        # (the previously hard-coded gemini-1.5-flash has been retired).
+        self.llm = config.get_llm(temperature=0.2)
 
     def generate_assertions(self, parsed_step: Dict) -> List[str]:
         expected = parsed_step.get("expected")
@@ -26,7 +26,7 @@ class LLMAssertionGenerator:
         response = self.llm.invoke([
             HumanMessage(content=prompt)
         ])
-        return self._post_process(response.content)
+        return self._post_process(response_text(response.content))
 
     def _build_prompt(self, action: str, target: str, expected: str) -> str:
         return f"""
