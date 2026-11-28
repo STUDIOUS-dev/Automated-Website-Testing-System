@@ -10,3 +10,4 @@ uvicorn
 python-multipart
 pydantic
 requests
+httpx  # used by FastAPI's TestClient in test_core.py

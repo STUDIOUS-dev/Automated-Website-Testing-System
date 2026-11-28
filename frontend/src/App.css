@@ -464,6 +464,7 @@ input::placeholder {
 
 /* Error box */
 .error-box {
+  white-space: pre-line;
   margin-top: 1rem;
   background: var(--fail-bg);
   border: 1.5px solid var(--fail-border);

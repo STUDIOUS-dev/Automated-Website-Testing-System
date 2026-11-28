@@ -17,10 +17,10 @@ cd backend
 pip install -r requirements.txt
 playwright install chromium
 
-# Add your Google API key to .env
-echo "ABHAY_API_KEY=your_key_here" > .env
+# Add your Gemini API key
+cp .env.example .env   # then edit GOOGLE_API_KEY
 
-# Start server
+# Start server (http://127.0.0.1:8000)
 python main.py
 ```
 
@@ -32,7 +32,17 @@ npm run dev
 ```
 
 ### 3. Access Application
-Open http://localhost:5173 in your browser.
+Open http://localhost:5173 in your browser. In development, Vite proxies
+`/api` and `/screenshots` to the backend, so no URLs are hard-coded. To point
+the UI at a backend elsewhere, set `VITE_API_URL` (frontend) and add the UI's
+origin to `ALLOWED_ORIGINS` (backend).
+
+### 4. Run the Tests
+```bash
+cd backend
+pytest test_core.py          # fast unit/API tests: no browser, no API key needed
+pytest test_playwright.py    # browser tests against the local login.html
+```
 
 ## <img src="assets/icons/book.svg" alt="Usage" width="18" height="18"> Usage
 
@@ -68,14 +78,22 @@ See [COMPLETE_GUIDE.md](./Documentation/COMPLETE_GUIDE.md) for detailed document
 
 ## <img src="assets/icons/tools.svg" alt="Configuration" width="18" height="18"> Configuration
 
-### Modify Test Selectors
-Edit `backend/main.py` to customize the test template for different websites.
+All backend settings are environment variables (see `backend/.env.example`):
 
-### Adjust Timeouts
-Modify `playwright_executor.py` constructor:
-```python
-def __init__(self, headless=True, slow_mo=0, timeout=30000)
-```
+| Variable | Default | Purpose |
+|---|---|---|
+| `GOOGLE_API_KEY` | – | Gemini API key (`ABHAY_API_KEY` still accepted) |
+| `GEMINI_MODEL` | `gemini-2.5-flash` | Model used for parsing and assertions |
+| `ALLOWED_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | CORS origins allowed to call the API |
+| `HEADLESS` | `true` | Set `false` to watch the browser |
+| `SLOW_MO_MS` | `500` | Delay between browser actions |
+| `HOST` / `PORT` | `127.0.0.1` / `8000` | Where the API listens |
+
+### Credentials and privacy
+Login credentials are **never sent to the LLM**. The model only sees the
+placeholders `{{USERNAME}}` / `{{PASSWORD}}`; the real values are substituted
+just before the browser runs, and the "Generated Code" panel keeps the
+placeholders.
 
 ### Change UI Colors
 Update CSS variables in `frontend/src/index.css`.
@@ -87,20 +105,26 @@ Update CSS variables in `frontend/src/index.css`.
 - Check network connectivity
 - Increase timeout values
 
-**Screenshots not showing?**
-- Ensure backend runs on port 8000
-- Check CORS settings
-- Verify `screenshots/` directory exists
+**Screenshots not showing / "Cannot connect to the backend"?**
+- Ensure the backend is running (`GET /api/health` reports its status)
+- If the UI is not served by Vite's dev server, set `VITE_API_URL` and `ALLOWED_ORIGINS`
 
 ## <img src="assets/icons/book.svg" alt="Project Structure" width="18" height="18"> Project Structure
 ```
 ├── backend/              # Python/FastAPI backend
-│   ├── main.py           # API server
-│   ├── playwright_agent.py    # LangGraph orchestration
-│   └── playwright_executor.py # Async test executor
+│   ├── main.py                # API server
+│   ├── config.py              # Environment-based settings
+│   ├── playwright_agent.py    # LangGraph pipeline (scout → parse → enrich → generate → execute)
+│   ├── instruction_processor.py # Natural-language instruction parser
+│   ├── page_scout.py          # Discovers form elements/selectors on a page
+│   ├── playwright_executor.py # Runs steps in a subprocess browser
+│   ├── codegen.py             # Step normalisation + Playwright code export
+│   ├── llm_utils.py           # Robust JSON extraction from LLM output
+│   └── test_core.py           # Unit/API tests
 ├── frontend/             # React frontend
 │   └── src/
 │       ├── App.jsx       # Main component
+│       ├── api.js        # Backend calls (API base URL, error handling)
 │       └── *.css         # Styling
 └── Documentation/        # Guides and docs
 ```
@@ -115,5 +139,5 @@ Contributions are welcome! Please ensure:
 Educational purposes.
 
 ---
-**Version**: 2.0.0 (Async Architecture)  
-**Last Updated**: February 2026
+**Version**: 3.1.0  
+**Last Updated**: November 2026

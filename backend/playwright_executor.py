@@ -13,6 +13,7 @@ import json
 import datetime
 import subprocess
 import tempfile
+import uuid
 
 
 class PlaywrightExecutor:
@@ -45,11 +46,13 @@ class PlaywrightExecutor:
 
         # Create screenshots directory
         screenshots_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "screenshots")
-        if not os.path.exists(screenshots_dir):
-            os.makedirs(screenshots_dir)
+        os.makedirs(screenshots_dir, exist_ok=True)
 
+        # Unique name so concurrent runs never overwrite each other's screenshots.
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        screenshot_path = os.path.join(screenshots_dir, f"result_{timestamp}.png")
+        screenshot_path = os.path.join(
+            screenshots_dir, f"result_{timestamp}_{uuid.uuid4().hex[:8]}.png"
+        )
 
         # Build and write the runner script to a temp file
         runner_code = self._build_runner_script(test_steps, screenshot_path, login_url, is_login_test)
@@ -292,22 +295,18 @@ def run_test():
                     elif action == "click":
                         loc = smart_locator(page, target)
                         url_before_login = page.url
-                        # Attempt click and handle potential new page/window
-                        try:
-                            with context.expect_page(timeout=3000) as page_info:
-                                loc.click()
-                            new_page = page_info.value
-                            # switch to new page if opened
-                            if new_page:
-                                page = new_page
-                                page.wait_for_load_state("domcontentloaded", timeout=10000)
-                        except Exception:
-                            # no new page opened, proceed normally
-                            try:
-                                loc.click()
-                            except Exception:
-                                raise
+                        # Click exactly once. If the click opens a new tab/window,
+                        # follow it. (Previously a click that did not open a new
+                        # page was retried, so every button was clicked twice.)
+                        pages_before = len(context.pages)
+                        loc.click()
                         page.wait_for_timeout(1500)
+                        if len(context.pages) > pages_before:
+                            page = context.pages[-1]
+                            try:
+                                page.wait_for_load_state("domcontentloaded", timeout=10000)
+                            except Exception:
+                                pass
 
                     elif action == "fill":
                         loc = smart_locator(page, target)
@@ -322,13 +321,17 @@ def run_test():
                     elif action == "scroll":
                         direction = -300 if value == "up" else 300
                         if target:
-                            page.locator(target).evaluate(f"el => el.scrollBy(0, {{direction}})")
+                            page.locator(target).first.evaluate(f"el => el.scrollBy(0, {{direction}})")
                         else:
                             page.evaluate(f"window.scrollBy(0, {{direction}})")
                         page.wait_for_timeout(300)
 
                     elif action == "wait":
-                        page.wait_for_timeout(int(value))
+                        try:
+                            wait_ms = min(max(int(float(value)), 0), 30000)
+                        except (TypeError, ValueError):
+                            wait_ms = 1000
+                        page.wait_for_timeout(wait_ms)
 
                     elif action == "press":
                         page.keyboard.press(value or "Enter")
@@ -355,35 +358,35 @@ def run_test():
                 page.wait_for_timeout(500)
                 url_after_login = page.url
 
-                # 1. Check for visible error messages on the page
+                # Signals: an on-page error, whether the URL changed, and
+                # whether a password field is still visible.
                 error_text = find_error_on_page(page)
-                if error_text:
+                norm_before = (url_before_login or "").split("#")[0].rstrip("/")
+                norm_after = (url_after_login or "").split("#")[0].rstrip("/")
+                url_changed = bool(norm_before) and norm_before != norm_after
+                password_visible = False
+                try:
+                    pw = page.locator("input[type='password']")
+                    password_visible = any(
+                        pw.nth(i).is_visible() for i in range(min(pw.count(), 5))
+                    )
+                except Exception:
+                    pass
+                still_on_login = password_visible and not url_changed
+
+                if error_text and password_visible:
                     results["status"] = "FAIL"
                     results["error"] = f"Login failed: {{error_text}}"
-                    results["details"].append(f"[FAIL] Login verification: error message detected on page")
+                    results["details"].append("[FAIL] Login verification: error message detected on page")
                     results["details"].append(f"[INFO] Error message: {{error_text}}")
-
-                # 2. Check if URL changed (successful login usually redirects)
-                elif url_before_login and url_after_login:
-                    # Normalize URLs for comparison (strip trailing slashes)
-                    norm_before = url_before_login.rstrip("/")
-                    norm_after = url_after_login.rstrip("/")
-                    if norm_before == norm_after:
-                        # URL didn't change — likely login failed silently
-                        page_title = page.title().lower()
-                        page_text = page.inner_text("body")[:500].lower()
-
-                        login_keywords = ["login", "sign in", "log in", "signin", "authenticate"]
-                        still_on_login = any(kw in page_title or kw in page_text[:200] for kw in login_keywords)
-
-                        if still_on_login:
-                            results["status"] = "FAIL"
-                            results["error"] = "Login failed: page did not navigate away from the login page. Credentials may be incorrect."
-                            results["details"].append("[FAIL] Login verification: still on login page after submission")
-                        else:
-                            results["details"].append("[PASS] Login verification: page content changed")
-                    else:
-                        results["details"].append(f"[PASS] Login verification: redirected to {{url_after_login}}")
+                elif still_on_login:
+                    results["status"] = "FAIL"
+                    results["error"] = "Login failed: still on the login page after submission. Credentials may be incorrect."
+                    results["details"].append("[FAIL] Login verification: login form still visible and URL unchanged")
+                elif url_changed:
+                    results["details"].append(f"[PASS] Login verification: redirected to {{url_after_login}}")
+                else:
+                    results["details"].append("[PASS] Login verification: login form no longer visible")
             else:
                 # For non-login tests, just wait for page to settle
                 try:

@@ -339,6 +339,7 @@
 
 /* Error */
 .instruction-error {
+    white-space: pre-line;
     margin-top: 1.15rem;
     display: flex;
     align-items: center;
