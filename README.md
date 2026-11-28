@@ -40,8 +40,8 @@ origin to `ALLOWED_ORIGINS` (backend).
 ### 4. Run the Tests
 ```bash
 cd backend
-pytest test_core.py          # fast unit/API tests: no browser, no API key needed
-pytest test_playwright.py    # browser tests against the local login.html
+pytest test_core.py                        # fast unit/API tests: no browser, no API key
+pytest test_executor.py test_playwright.py # browser tests against local HTML pages
 ```
 
 ## <img src="assets/icons/book.svg" alt="Usage" width="18" height="18"> Usage
@@ -65,7 +65,7 @@ pytest test_playwright.py    # browser tests against the local login.html
 - Modern CSS
 
 ## <img src="assets/icons/book.svg" alt="Requirements" width="18" height="18"> Requirements
-- Python 3.8+
+- Python 3.10+
 - Node.js 16+
 - Google Gemini API Key
 
@@ -87,7 +87,22 @@ All backend settings are environment variables (see `backend/.env.example`):
 | `ALLOWED_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | CORS origins allowed to call the API |
 | `HEADLESS` | `true` | Set `false` to watch the browser |
 | `SLOW_MO_MS` | `500` | Delay between browser actions |
+| `SCREENSHOT_KEEP` | `100` | Keep at most this many result screenshots |
+| `SCREENSHOT_MAX_AGE_HOURS` | `24` | Delete screenshots older than this (`0` = never) |
 | `HOST` / `PORT` | `127.0.0.1` / `8000` | Where the API listens |
+
+### Checking expected outcomes
+Ask the Instruction Box to verify something and it becomes a real check, e.g.
+*"Add the backpack to the cart and verify the cart badge shows '1'"*. Checks
+run in the browser right after their step; if one fails, the test is FAIL and
+the report says which check failed. The generated code includes them as
+`expect(...)` lines. Supported checks: text visible on the page, element
+visible/hidden, element contains text, input has value, URL contains, title
+contains.
+
+If an element the test needs can't be found, the step fails. The executor
+never falls back to clicking some other button, so a PASS means the steps
+actually ran on the elements they named.
 
 ### Credentials and privacy
 Login credentials are **never sent to the LLM**. The model only sees the
@@ -118,9 +133,12 @@ Update CSS variables in `frontend/src/index.css`.
 │   ├── instruction_processor.py # Natural-language instruction parser
 │   ├── page_scout.py          # Discovers form elements/selectors on a page
 │   ├── playwright_executor.py # Runs steps in a subprocess browser
+│   ├── assertion_generator.py # Structured checks (rule-based) + validation
+│   ├── llm_assertion_generator.py # LLM fallback for vague expectations
 │   ├── codegen.py             # Step normalisation + Playwright code export
 │   ├── llm_utils.py           # Robust JSON extraction from LLM output
-│   └── test_core.py           # Unit/API tests
+│   ├── test_core.py           # Unit/API tests (no browser)
+│   └── test_executor.py       # Browser tests for the executor
 ├── frontend/             # React frontend
 │   └── src/
 │       ├── App.jsx       # Main component
@@ -128,6 +146,9 @@ Update CSS variables in `frontend/src/index.css`.
 │       └── *.css         # Styling
 └── Documentation/        # Guides and docs
 ```
+
+CI (`.github/workflows/ci.yml`) runs all backend tests plus the frontend lint
+and build on every push and pull request.
 
 ## <img src="assets/icons/tools.svg" alt="Contributing" width="18" height="18"> Contributing
 Contributions are welcome! Please ensure:

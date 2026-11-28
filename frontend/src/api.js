@@ -37,6 +37,12 @@ export async function postJson(path, payload) {
   return body;
 }
 
+export async function getJson(path) {
+  const response = await fetch(`${API_BASE}${path}`);
+  if (!response.ok) throw new Error(`Server error: ${response.status}`);
+  return response.json();
+}
+
 /** Screenshot URLs from the API are relative to the backend. */
 export function assetUrl(path) {
   if (!path) return null;

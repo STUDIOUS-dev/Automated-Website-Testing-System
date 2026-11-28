@@ -33,6 +33,16 @@ app.add_middleware(
 )
 
 os.makedirs(config.SCREENSHOTS_DIR, exist_ok=True)
+
+
+def cleanup_screenshots():
+    from playwright_executor import prune_screenshots
+    prune_screenshots(
+        config.SCREENSHOTS_DIR, config.SCREENSHOT_KEEP, config.SCREENSHOT_MAX_AGE_HOURS
+    )
+
+
+cleanup_screenshots()
 app.mount("/screenshots", StaticFiles(directory=config.SCREENSHOTS_DIR), name="screenshots")
 
 
@@ -48,7 +58,6 @@ class TestRequest(BaseModel):
     url: str
     username: str = Field(min_length=1, max_length=256)
     password: str = Field(min_length=1, max_length=256)
-    phone: Optional[str] = None
 
     @field_validator("url")
     @classmethod
@@ -146,6 +155,7 @@ def run_test(req: TestRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+    cleanup_screenshots()
     exec_results = result.get("execution_results") or {}
     if not exec_results:
         exec_results = {"status": "FAIL", "error": "No test steps were produced."}
@@ -210,11 +220,19 @@ def run_instruction(req: InstructionRequest):
 
     print("-> Executing instruction steps in browser...")
     executor = PlaywrightExecutor(headless=config.HEADLESS, slow_mo=config.SLOW_MO_MS)
+    from assertion_generator import enrich_steps
+    steps = enrich_steps(steps)  # validates parser-provided assertions
     exec_steps = [
-        {"action": s["action"], "target": s.get("target", ""), "value": s.get("value", "")}
+        {
+            "action": s["action"],
+            "target": s.get("target", ""),
+            "value": s.get("value", ""),
+            "assertions": s.get("assertions", []),
+        }
         for s in steps
     ]
     exec_results = executor.execute_test(exec_steps, login_url=req.url, is_login_test=False)
+    cleanup_screenshots()
 
     return {
         "status": exec_results.get("status", "UNKNOWN"),

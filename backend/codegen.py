@@ -8,6 +8,8 @@ Step helpers shared by the API and the agent:
 import re
 from typing import Dict, Iterable, List, Optional
 
+from assertion_generator import validate_assertion
+
 SUPPORTED_ACTIONS = {"open", "fill", "click", "wait", "select", "scroll", "press"}
 
 DEFAULT_WAIT_MS = 1000
@@ -85,7 +87,9 @@ def generate_playwright_python(
         return repr(text)
 
     lines = [
-        "from playwright.sync_api import sync_playwright",
+        "import re",
+        "",
+        "from playwright.sync_api import expect, sync_playwright",
         "",
         "",
         f"def {func_name}():",
@@ -126,8 +130,10 @@ def generate_playwright_python(
         else:
             continue
 
-        for assertion in step.get("assertions") or []:
-            lines.append(f"        # expected: {' '.join(str(assertion).split())}")
+        for raw in step.get("assertions") or []:
+            a = validate_assertion(raw)
+            if a:
+                lines.append(f"        {_render_assertion(a, lit)}")
         lines.append("")
 
     lines += [
@@ -139,3 +145,16 @@ def generate_playwright_python(
         "",
     ]
     return "\n".join(lines)
+
+
+def _render_assertion(a: Dict[str, str], lit) -> str:
+    t, target, value = a["type"], lit(a.get("target", "")), lit(a.get("value", ""))
+    return {
+        "text_visible": f"expect(page.get_by_text({value}).first).to_be_visible()",
+        "visible": f"expect(page.locator({target}).first).to_be_visible()",
+        "hidden": f"expect(page.locator({target}).first).to_be_hidden()",
+        "contains_text": f"expect(page.locator({target}).first).to_contain_text({value})",
+        "has_value": f"expect(page.locator({target}).first).to_have_value({value})",
+        "url_contains": f"expect(page).to_have_url(re.compile(re.escape({value})))",
+        "title_contains": f"expect(page).to_have_title(re.compile(re.escape({value})))",
+    }[t]

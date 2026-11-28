@@ -20,7 +20,7 @@ from langgraph.graph import StateGraph, END
 
 import config
 from llm_assertion_generator import LLMAssertionGenerator
-from assertion_generator import AssertionGenerator
+from assertion_generator import AssertionGenerator, enrich_steps
 from playwright_executor import PlaywrightExecutor
 from page_scout import scout_page
 from llm_utils import parse_json_response
@@ -63,7 +63,8 @@ Parameters:
 - action: One of the allowed actions.
 - target: The selector or URL.  Use EXACT CSS selectors from the page structure provided.
 - value: The input text or wait time.
-- expected: (Optional) Expected result description.
+- expected: (Optional) Expected result in plain English. Put any exact text
+  to look for in quotes, e.g. "The page shows 'Products'".
 
 IMPORTANT RULES:
 - Use the EXACT selectors from the page structure if provided.
@@ -209,25 +210,11 @@ def parse_node(state: AgentState) -> dict:
 
 def enrich_node(state: AgentState) -> dict:
     print("-> Enriching commands with assertions...")
-    enriched = []
-    for cmd in state["parsed_commands"]:
-        new_cmd = cmd.copy()
-        assertions = []
-        try:
-            assertions = assertion_gen_rule.generate_assertions(new_cmd)
-        except Exception as e:
-            print(f"   Rule-Based Assertion Error: {e}")
-
-        if not assertions and new_cmd.get("expected"):
-            print(f"   Using LLM for expectation: {new_cmd.get('expected')}")
-            try:
-                assertions = assertion_gen_llm.generate_assertions(new_cmd)
-            except Exception as e:
-                print(f"   LLM Assertion Error: {e}")
-
-        new_cmd["assertions"] = assertions
-        enriched.append(new_cmd)
-    return {"parsed_commands": enriched}
+    return {
+        "parsed_commands": enrich_steps(
+            state["parsed_commands"], assertion_gen_rule, assertion_gen_llm
+        )
+    }
 
 
 def generate_node(state: AgentState) -> dict:

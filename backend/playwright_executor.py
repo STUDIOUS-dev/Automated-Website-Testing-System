@@ -13,7 +13,39 @@ import json
 import datetime
 import subprocess
 import tempfile
+import time
 import uuid
+
+from assertion_generator import describe_assertion, validate_assertion
+
+
+def prune_screenshots(directory: str, keep: int, max_age_hours: float = 0) -> int:
+    """
+    Delete old result screenshots: everything beyond the newest `keep`
+    files, and anything older than `max_age_hours` (if > 0).
+    Returns the number of files removed.
+    """
+    try:
+        entries = [
+            e for e in os.scandir(directory)
+            if e.is_file() and e.name.startswith("result_") and e.name.endswith(".png")
+        ]
+    except FileNotFoundError:
+        return 0
+
+    entries.sort(key=lambda e: e.stat().st_mtime, reverse=True)
+    cutoff = time.time() - max_age_hours * 3600 if max_age_hours > 0 else None
+    removed = 0
+    for i, entry in enumerate(entries):
+        too_many = i >= max(keep, 1)  # never delete the newest (current) one
+        too_old = cutoff is not None and entry.stat().st_mtime < cutoff
+        if too_many or too_old:
+            try:
+                os.remove(entry.path)
+                removed += 1
+            except OSError:
+                pass
+    return removed
 
 
 class PlaywrightExecutor:
@@ -53,6 +85,20 @@ class PlaywrightExecutor:
         screenshot_path = os.path.join(
             screenshots_dir, f"result_{timestamp}_{uuid.uuid4().hex[:8]}.png"
         )
+
+        # Validate assertions and give each a readable label for the report.
+        prepared = []
+        for step in test_steps:
+            step = dict(step)
+            checks = []
+            for raw in step.get("assertions") or []:
+                a = validate_assertion(raw)
+                if a:
+                    a["label"] = describe_assertion(a)
+                    checks.append(a)
+            step["assertions"] = checks
+            prepared.append(step)
+        test_steps = prepared
 
         # Build and write the runner script to a temp file
         runner_code = self._build_runner_script(test_steps, screenshot_path, login_url, is_login_test)
@@ -168,6 +214,31 @@ def find_error_on_page(page):
             continue
     return None
 
+ASSERT_TIMEOUT_MS = 5000
+
+def check_assertion(page, a):
+    """Run one structured assertion; raises AssertionError if it does not hold."""
+    from playwright.sync_api import expect
+    import re as _re
+    t, target, value = a["type"], a.get("target", ""), a.get("value", "")
+    opts = {{"timeout": ASSERT_TIMEOUT_MS}}
+    if t == "text_visible":
+        expect(page.get_by_text(value, exact=False).first).to_be_visible(**opts)
+    elif t == "visible":
+        expect(page.locator(target).first).to_be_visible(**opts)
+    elif t == "hidden":
+        expect(page.locator(target).first).to_be_hidden(**opts)
+    elif t == "contains_text":
+        expect(page.locator(target).first).to_contain_text(value, **opts)
+    elif t == "has_value":
+        expect(page.locator(target).first).to_have_value(value, **opts)
+    elif t == "url_contains":
+        expect(page).to_have_url(_re.compile(_re.escape(value)), **opts)
+    elif t == "title_contains":
+        expect(page).to_have_title(_re.compile(_re.escape(value)), **opts)
+    else:
+        raise AssertionError(f"Unknown assertion type: {{t}}")
+
 def run_test():
     from playwright.sync_api import sync_playwright
 
@@ -249,18 +320,10 @@ def run_test():
                 except Exception:
                     pass
 
-                # Try role-based heuristics
-                try:
-                    lower = selector.lower()
-                    if any(kw in lower for kw in ["submit", "button", "login", "sign", "continue"]):
-                        loc = page.get_by_role("button")
-                        if loc.count() > 0:
-                            loc.nth(0).wait_for(state="visible", timeout=timeout)
-                            return loc.nth(0)
-                except Exception:
-                    pass
-
-                raise Exception(f"Could not find element: {{selector}}")
+                # NOTE: there is deliberately no "click any button" fallback.
+                # Guessing a different element can turn a real failure into a
+                # false PASS, so an element that can't be found fails the step.
+                raise Exception(f"Element not found on the page: {{selector}} (tried CSS, placeholder, label and visible text)")
 
             for idx, step in enumerate(test_steps):
                 action = step.get("action")
@@ -340,6 +403,17 @@ def run_test():
                     results["steps_executed"] += 1
                     results["details"].append(f"[PASS] {{step_label}}")
 
+                    for a in step.get("assertions") or []:
+                        try:
+                            check_assertion(page, a)
+                        except AssertionError as check_err:
+                            first_line = str(check_err).strip().splitlines()[0] if str(check_err).strip() else ""
+                            results["details"].append(f"[FAIL] Check: {{a['label']}}")
+                            raise AssertionError(f"Check failed after step {{idx + 1}}: {{a['label']}}. {{first_line}}")
+                        results["details"].append(f"[PASS] Check: {{a['label']}}")
+
+                except AssertionError:
+                    raise
                 except Exception as step_err:
                     results["details"].append(f"[FAIL] {{step_label}} - {{str(step_err)}}")
                     raise
@@ -402,7 +476,7 @@ def run_test():
 
     except Exception as e:
         results["status"] = "FAIL"
-        results["error"] = f"{{type(e).__name__}}: {{str(e)}}"
+        results["error"] = str(e) if isinstance(e, AssertionError) else f"{{type(e).__name__}}: {{str(e)}}"
         try:
             if "page" in dir() and page:
                 page.screenshot(path=screenshot_path)

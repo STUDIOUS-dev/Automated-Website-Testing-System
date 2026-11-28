@@ -7,7 +7,6 @@ function App() {
   const [formData, setFormData] = useState({
     username: '',
     password: '',
-    phone: '',
     url: ''
   });
   const [loading, setLoading] = useState(false);
@@ -127,17 +126,6 @@ function App() {
                   onChange={handleChange}
                   placeholder="••••••••"
                   required
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Phone Number (Optional)</label>
-                <input
-                  type="tel"
-                  name="phone"
-                  value={formData.phone}
-                  onChange={handleChange}
-                  placeholder="+91 00000 - 00000"
                 />
               </div>
 

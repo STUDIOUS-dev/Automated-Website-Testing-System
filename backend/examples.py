@@ -35,4 +35,12 @@ EXAMPLE_COMMANDS = [
             "Click the menu icon",
         ]
     },
+    {
+        "category": "Verification",
+        "examples": [
+            "Add the first product to the cart and verify the cart badge shows '1'",
+            "Search for 'laptop' and check that 'results' appears on the page",
+            "Click 'Login' and confirm the URL contains '/login'",
+        ]
+    },
 ]

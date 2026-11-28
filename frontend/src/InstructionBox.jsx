@@ -1,15 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import './InstructionBox.css';
-import { postJson, assetUrl } from './api';
-
-const EXAMPLE_COMMANDS = [
-    { label: "Add 2 iPhones to cart", icon: "" },
-    { label: "Remove AirPods from cart", icon: "" },
-    { label: "Click the 'Buy Now' button", icon: "" },
-    { label: "Fill search box with 'laptop'", icon: "" },
-    { label: "Navigate to checkout", icon: "" },
-    { label: "Clear my cart", icon: "" },
-];
+import { postJson, getJson, assetUrl } from './api';
 
 const INTENT_ICONS = {
     navigate: "",
@@ -34,6 +25,7 @@ function InstructionBox() {
     const [error, setError] = useState(null);
     const [showSuggestions, setShowSuggestions] = useState(false);
     const [feedbackVisible, setFeedbackVisible] = useState(false);
+    const [examples, setExamples] = useState([]);
     const textareaRef = useRef(null);
     const suggestionsRef = useRef(null);
 
@@ -44,6 +36,13 @@ function InstructionBox() {
             textareaRef.current.style.height = textareaRef.current.scrollHeight + 'px';
         }
     }, [instruction]);
+
+    // Load example commands from the backend (single source of truth).
+    useEffect(() => {
+        getJson('/api/example-commands')
+            .then((data) => setExamples((data.commands || []).flatMap((group) => group.examples || [])))
+            .catch(() => setExamples([]));
+    }, []);
 
     // Close suggestions when clicking outside
     useEffect(() => {
@@ -164,7 +163,7 @@ function InstructionBox() {
                     </div>
 
                     {/* Suggestions Dropdown */}
-                    {showSuggestions && !instruction.trim() && (
+                    {showSuggestions && !instruction.trim() && examples.length > 0 && (
                         <div className="suggestions-dropdown">
                             <div className="suggestions-title">
                                 <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{verticalAlign:'middle',marginRight:'5px'}}>
@@ -174,15 +173,14 @@ function InstructionBox() {
                                 Try an example:
                             </div>
                             <div className="suggestions-grid">
-                                {EXAMPLE_COMMANDS.map((cmd, idx) => (
+                                {examples.map((label) => (
                                     <button
-                                        key={idx}
+                                        key={label}
                                         type="button"
                                         className="suggestion-chip"
-                                        onClick={() => handleSuggestionClick(cmd.label)}
+                                        onClick={() => handleSuggestionClick(label)}
                                     >
-                                        <span className="chip-icon">{cmd.icon}</span>
-                                        {cmd.label}
+                                        {label}
                                     </button>
                                 ))}
                             </div>

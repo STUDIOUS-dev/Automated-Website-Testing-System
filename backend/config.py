@@ -32,6 +32,10 @@ ALLOWED_ORIGINS = [
 ]
 
 SCREENSHOTS_DIR = os.path.join(BASE_DIR, "screenshots")
+# Old screenshots are deleted automatically: keep at most this many, and
+# none older than this many hours (0 disables that limit).
+SCREENSHOT_KEEP = int(os.getenv("SCREENSHOT_KEEP", "100"))
+SCREENSHOT_MAX_AGE_HOURS = float(os.getenv("SCREENSHOT_MAX_AGE_HOURS", "24"))
 
 # --- Browser ---------------------------------------------------------------
 HEADLESS = os.getenv("HEADLESS", "true").lower() not in ("0", "false", "no")

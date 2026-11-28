@@ -52,6 +52,15 @@ IMPORTANT RULES:
 7. Always include a wait step (500-1000ms) after navigation or important clicks.
 8. Think step-by-step: navigate → find product → set quantity → add to cart.
 
+VERIFICATION:
+If the user asks to verify/check/confirm/ensure something (or the outcome of a
+step is obvious and important, e.g. an item appears in the cart), add an
+"assertions" array to the step after which it should hold:
+  "assertions": [{"type": "<type>", "target": "<css selector or empty>", "value": "<text>"}]
+Types: text_visible (value visible anywhere on the page), visible, hidden,
+contains_text (target contains value), has_value (input target has value),
+url_contains, title_contains. Use exact text that will literally appear.
+
 ALSO include an "intent" field in your response describing the detected intent.
 Valid intents: navigate, search, add_to_cart, remove_from_cart, update_quantity,
 clear_cart, fill_form, click_element, login, checkout, custom
@@ -70,7 +79,8 @@ Output format:
       "action": "<action>",
       "target": "<target>",
       "value": "<value>",
-      "description": "<human-readable step description>"
+      "description": "<human-readable step description>",
+      "assertions": []
     }
   ]
 }
