@@ -7,7 +7,9 @@ executor and rendered as `expect(...)` lines in the generated script:
     {"type": "<type>", "target": "<css selector or ''>", "value": "<text>"}
 
 Types:
-    text_visible    -- `value` is visible somewhere on the page
+    text_visible    -- `value` is visible somewhere on the page (values of
+                       3 chars or less, or plain numbers, must match an
+                       element's whole text)
     visible         -- element `target` is visible
     hidden          -- element `target` is hidden or absent
     contains_text   -- element `target` contains text `value`

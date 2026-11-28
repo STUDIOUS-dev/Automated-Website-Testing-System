@@ -96,3 +96,60 @@ def test_login_with_wrong_password_fails(site, executor):
     result = _login(site, executor, "wrong")
     assert result["status"] == "FAIL"
     assert "Invalid credentials" in result["error"]
+
+
+ROWS_PAGE = """
+<html><body>
+  <div class="row"><span>Apples</span> <button class="add">Add</button></div>
+  <div class="row"><span>Pears</span> <button class="add">Add</button></div>
+  <div class="row"><span>Plums</span> <button class="add" data-test="add-plums">Add</button></div>
+  <p>Total items: <span class="badge" id="count">0</span></p>
+  <p>Price: $10.00</p>
+  <script>
+    let n = 0;
+    document.querySelectorAll('.add').forEach(b => b.onclick = () => {
+      b.closest('.row').dataset.added = 'yes';
+      document.getElementById('count').textContent = ++n;
+    });
+  </script>
+</body></html>
+"""
+
+
+def test_scout_gives_each_duplicate_button_a_unique_selector_and_context(tmp_path):
+    from page_scout import scout_page
+
+    page = tmp_path / "rows.html"
+    page.write_text(ROWS_PAGE)
+    result = scout_page(page.as_uri())
+    buttons = {e["context"].split()[0]: e["selector"] for e in result["elements"] if e["role"] == "submit"}
+
+    assert buttons == {
+        "Apples": ":nth-match(button.add, 1)",
+        "Pears": ":nth-match(button.add, 2)",
+        "Plums": '[data-test="add-plums"]',
+    }
+    statuses = {e["selector"] for e in result["elements"] if e["role"] == "status"}
+    assert "#count" in statuses
+
+
+def test_nth_match_selector_clicks_the_right_row_and_short_text_is_exact(tmp_path, executor):
+    page = tmp_path / "rows.html"
+    page.write_text(ROWS_PAGE)
+    ok = executor.execute_test([
+        {"action": "open", "target": page.as_uri()},
+        {"action": "click", "target": ":nth-match(button.add, 2)", "assertions": [
+            {"type": "visible", "target": ".row[data-added='yes']:has-text('Pears')"},
+            {"type": "contains_text", "target": "#count", "value": "1"},
+        ]},
+    ])
+    assert ok["status"] == "PASS", ok
+
+    # "0" appears inside "$10.00" but no element's whole text is "0" any more.
+    bad = executor.execute_test([
+        {"action": "open", "target": page.as_uri()},
+        {"action": "click", "target": ":nth-match(button.add, 1)", "assertions": [
+            {"type": "text_visible", "value": "0"},
+        ]},
+    ])
+    assert bad["status"] == "FAIL"

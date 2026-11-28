@@ -60,6 +60,15 @@ step is obvious and important, e.g. an item appears in the cart), add an
 Types: text_visible (value visible anywhere on the page), visible, hidden,
 contains_text (target contains value), has_value (input target has value),
 url_contains, title_contains. Use exact text that will literally appear.
+- When the check is about a specific element (a cart badge, a counter, a
+  message), prefer contains_text with that element's selector from the list.
+- Only use text_visible for distinctive text. A bare number or a single short
+  word is matched EXACTLY (the whole element text), so "1" will not match "10".
+
+CHOOSING ELEMENTS:
+- Several elements can share the same text (e.g. many "Add to cart" buttons).
+  Use the "Near" text to pick the one for the product/row the user named and
+  use THAT element's selector. Never use text="Add to cart" when it is ambiguous.
 
 ALSO include an "intent" field in your response describing the detected intent.
 Valid intents: navigate, search, add_to_cart, remove_from_cart, update_quantity,
@@ -119,6 +128,8 @@ def parse_instruction(instruction: str, url: str, scout_data: dict = None) -> Di
                     desc += f", Text: {text}"
                 if attrs.get("placeholder"):
                     desc += f", Placeholder: {attrs['placeholder']}"
+                if el.get("context"):
+                    desc += f", Near: {el['context']}"
                 element_descriptions.append(desc)
 
             context_parts.append(

@@ -12,14 +12,18 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 # --- LLM -------------------------------------------------------------------
-# GOOGLE_API_KEY is preferred; ABHAY_API_KEY is still accepted for
+# GOOGLE_API_KEY is preferred; GEMINI_API_KEY and ABHAY_API_KEY are also accepted for
 # backwards compatibility with existing .env files.
-GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY") or os.getenv("ABHAY_API_KEY")
-if GOOGLE_API_KEY:
-    # langchain_google_genai reads this variable implicitly.
-    os.environ["GOOGLE_API_KEY"] = GOOGLE_API_KEY
+GOOGLE_API_KEY = (
+    os.getenv("GOOGLE_API_KEY")
+    or os.getenv("GEMINI_API_KEY")
+    or os.getenv("ABHAY_API_KEY")
+)
 
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+# Used when the main model keeps failing (e.g. 503 "high demand").
+# Set to an empty string to disable.
+GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash-lite")
 
 # --- Server ----------------------------------------------------------------
 # Comma-separated list of origins allowed to call the API.
@@ -53,11 +57,27 @@ def require_api_key() -> str:
 
 
 def get_llm(temperature: float = 0):
-    """Create a Gemini chat model using the configured model name."""
+    """
+    Create the Gemini chat model used everywhere in the app.
+
+    Transient errors (503 overload, 429 rate limit, network blips) are
+    retried with exponential backoff, and if the main model still fails
+    the fallback model is tried. The result is a LangChain Runnable, so
+    callers just use `.invoke(messages)`.
+    """
     from langchain_google_genai import ChatGoogleGenerativeAI
 
-    return ChatGoogleGenerativeAI(
-        model=GEMINI_MODEL,
-        google_api_key=require_api_key(),
-        temperature=temperature,
+    def make(model: str):
+        return ChatGoogleGenerativeAI(
+            model=model,
+            google_api_key=require_api_key(),
+            temperature=temperature,
+            max_retries=2,
+        )
+
+    llm = make(GEMINI_MODEL).with_retry(
+        stop_after_attempt=3, wait_exponential_jitter=True
     )
+    if GEMINI_FALLBACK_MODEL and GEMINI_FALLBACK_MODEL != GEMINI_MODEL:
+        llm = llm.with_fallbacks([make(GEMINI_FALLBACK_MODEL)])
+    return llm

@@ -82,8 +82,9 @@ All backend settings are environment variables (see `backend/.env.example`):
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `GOOGLE_API_KEY` | – | Gemini API key (`ABHAY_API_KEY` still accepted) |
+| `GOOGLE_API_KEY` | – | Gemini API key (`GEMINI_API_KEY` or `ABHAY_API_KEY` also accepted) |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Model used for parsing and assertions |
+| `GEMINI_FALLBACK_MODEL` | `gemini-2.5-flash-lite` | Used if the main model keeps failing (e.g. 503 overload); empty to disable |
 | `ALLOWED_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | CORS origins allowed to call the API |
 | `HEADLESS` | `true` | Set `false` to watch the browser |
 | `SLOW_MO_MS` | `500` | Delay between browser actions |

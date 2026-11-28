@@ -223,7 +223,10 @@ def check_assertion(page, a):
     t, target, value = a["type"], a.get("target", ""), a.get("value", "")
     opts = {{"timeout": ASSERT_TIMEOUT_MS}}
     if t == "text_visible":
-        expect(page.get_by_text(value, exact=False).first).to_be_visible(**opts)
+        # Short values ("1", "OK") must match an element's whole text,
+        # otherwise "1" would also match "10" or "$19.99".
+        exact = len(value) <= 3 or value.replace(".", "").isdigit()
+        expect(page.get_by_text(value, exact=exact).first).to_be_visible(**opts)
     elif t == "visible":
         expect(page.locator(target).first).to_be_visible(**opts)
     elif t == "hidden":
@@ -329,7 +332,12 @@ def run_test():
                 action = step.get("action")
                 target = step.get("target")
                 value = step.get("value", "")
-                step_label = f"Step {{idx + 1}}: {{action}} {{target or ''}}"
+                if action == "wait":
+                    step_label = f"Step {{idx + 1}}: wait {{value}} ms"
+                elif action == "press":
+                    step_label = f"Step {{idx + 1}}: press {{value or 'Enter'}}"
+                else:
+                    step_label = f"Step {{idx + 1}}: {{action}} {{target or ''}}".rstrip()
 
                 # Guard: empty selector for actions that need one
                 if action in ("click", "fill") and not target:

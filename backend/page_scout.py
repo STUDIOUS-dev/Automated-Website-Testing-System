@@ -194,7 +194,7 @@ def extract_form_elements(page_or_frame):
             if not el.is_visible():
                 continue
             attrs = {{}}
-            for attr in ["id", "name", "type", "placeholder", "class", "aria-label", "autocomplete", "data-testid", "role", "title"]:
+            for attr in ["id", "name", "type", "placeholder", "class", "aria-label", "autocomplete", "role", "title"] + TEST_ATTRS:
                 val = el.get_attribute(attr)
                 if val:
                     attrs[attr] = val
@@ -203,7 +203,7 @@ def extract_form_elements(page_or_frame):
                 "tag": "input",
                 "role": classify_input(attrs),
                 "attributes": attrs,
-                "selector": build_selector(el, attrs),
+                "selector": unique_selector(page_or_frame, el, build_selector(el, attrs)),
                 "input_type": input_type
             }})
         except Exception:
@@ -221,7 +221,7 @@ def extract_form_elements(page_or_frame):
             if not el.is_visible():
                 continue
             attrs = {{}}
-            for attr in ["id", "name", "type", "class", "aria-label", "data-testid", "value", "title", "href"]:
+            for attr in ["id", "name", "type", "class", "aria-label", "value", "title", "href"] + TEST_ATTRS:
                 val = el.get_attribute(attr)
                 if val:
                     attrs[attr] = val
@@ -232,7 +232,8 @@ def extract_form_elements(page_or_frame):
                 "role": "submit",
                 "attributes": attrs,
                 "text": text,
-                "selector": build_selector(el, attrs, is_button=True),
+                "context": nearby_text(el),
+                "selector": unique_selector(page_or_frame, el, build_selector(el, attrs, is_button=True, tag=tag_name)),
                 "input_type": "button"
             }})
         except Exception:
@@ -245,7 +246,7 @@ def extract_form_elements(page_or_frame):
             if not el.is_visible():
                 continue
             attrs = {{}}
-            for attr in ["id", "name", "class", "aria-label", "data-testid"]:
+            for attr in ["id", "name", "class", "aria-label"] + TEST_ATTRS:
                 val = el.get_attribute(attr)
                 if val:
                     attrs[attr] = val
@@ -269,7 +270,7 @@ def extract_form_elements(page_or_frame):
             if not el.is_visible():
                 continue
             attrs = {{}}
-            for attr in ["id", "href", "class", "aria-label", "data-testid", "title"]:
+            for attr in ["id", "href", "class", "aria-label", "title"] + TEST_ATTRS:
                 val = el.get_attribute(attr)
                 if val:
                     attrs[attr] = val
@@ -279,13 +280,101 @@ def extract_form_elements(page_or_frame):
                 "role": "link",
                 "attributes": attrs,
                 "text": text,
-                "selector": build_selector(el, attrs),
+                "context": nearby_text(el),
+                "selector": unique_selector(page_or_frame, el, build_selector(el, attrs)),
                 "input_type": "link"
             }})
         except Exception:
             continue
 
-    return elements
+    # Collect status/info elements that checks may target (cart badges,
+    # messages, totals, headings). Kept short so the LLM prompt stays small.
+    status_nodes = page_or_frame.query_selector_all(
+        "h1, h2, [role='status'], [role='alert'], [class*='badge'], [class*='count'], "
+        "[class*='total'], [class*='message'], [class*='alert'], [class*='error'], "
+        "[class*='success'], [class*='title'], [id*='message'], [id*='flash']"
+    )
+    status_count = 0
+    for el in status_nodes:
+        if status_count >= 25:
+            break
+        try:
+            if not el.is_visible():
+                continue
+            tag_name = el.evaluate("el => el.tagName.toLowerCase()")
+            if tag_name in ("input", "button", "select", "textarea", "a", "form", "body", "html"):
+                continue
+            text = " ".join(el.inner_text().split())
+            if not text or len(text) > 80:
+                continue
+            attrs = {{}}
+            for attr in ["id", "class", "role"] + TEST_ATTRS:
+                val = el.get_attribute(attr)
+                if val:
+                    attrs[attr] = val
+            selector = build_selector(el, attrs, tag=tag_name)
+            if not selector:
+                continue
+            elements.append({{
+                "tag": tag_name,
+                "role": "status",
+                "attributes": attrs,
+                "text": text,
+                "selector": unique_selector(page_or_frame, el, selector),
+                "input_type": "text"
+            }})
+            status_count += 1
+        except Exception:
+            continue
+
+    # Drop duplicates (e.g. input[type=submit] matches both inputs and buttons).
+    seen, unique = set(), []
+    for item in elements:
+        key = (item.get("selector"), item.get("role") == "status")
+        if item.get("selector") and key in seen:
+            continue
+        seen.add(key)
+        unique.append(item)
+    return unique
+
+
+TEST_ATTRS = ["data-testid", "data-test", "data-test-id", "data-qa", "data-cy"]
+
+
+def nearby_text(el):
+    """Text of the closest ancestor that says more than the element itself
+    (e.g. the product name next to an "Add to cart" button)."""
+    try:
+        return el.evaluate(
+            """el => {{
+                const own = (el.innerText || el.value || "").trim();
+                let node = el.parentElement;
+                for (let i = 0; node && i < 4; i++, node = node.parentElement) {{
+                    const t = (node.innerText || "").replace(/\\s+/g, " ").trim();
+                    if (t.length > own.length + 2) return t.slice(0, 100);
+                }}
+                return "";
+            }}"""
+        )
+    except Exception:
+        return ""
+
+
+def unique_selector(page_or_frame, el, selector):
+    """If `selector` matches several elements, return a Playwright
+    :nth-match() selector that picks exactly this one."""
+    if not selector:
+        return selector
+    try:
+        matches = page_or_frame.query_selector_all(selector)
+        if len(matches) <= 1 or len(matches) > 50:
+            return selector
+        for i, other in enumerate(matches):
+            if el.evaluate("(a, b) => a === b", other):
+                return f":nth-match({{selector}}, {{i + 1}})"
+    except Exception:
+        pass
+    return selector
 
 
 def classify_input(attrs):
@@ -324,15 +413,16 @@ def _q(value):
     return json.dumps(str(value), ensure_ascii=False)
 
 
-def build_selector(el, attrs, is_button=False):
+def build_selector(el, attrs, is_button=False, tag=None):
     """Build the best CSS selector for an element."""
     # Prefer ID (fall back to [id=...] for IDs that aren't valid CSS identifiers)
     if attrs.get("id"):
         el_id = attrs["id"]
         return f"#{{el_id}}" if _SIMPLE_ID.match(el_id) else f"[id={{_q(el_id)}}]"
-    # Then data-testid
-    if attrs.get("data-testid"):
-        return f"[data-testid={{_q(attrs['data-testid'])}}]"
+    # Then test attributes (data-testid, data-test, data-qa, data-cy, ...)
+    for test_attr in TEST_ATTRS:
+        if attrs.get(test_attr):
+            return f"[{{test_attr}}={{_q(attrs[test_attr])}}]"
     # Then name
     if attrs.get("name"):
         tag = "input" if not is_button else "*"
@@ -349,10 +439,11 @@ def build_selector(el, attrs, is_button=False):
     # Fallback: for submit inputs, use type
     if attrs.get("type") == "submit":
         return "input[type='submit']"
-    # Fallback: try class (only for buttons)
-    if is_button and attrs.get("class"):
-        cls = attrs['class'].split()[0]
-        return f"button.{{cls}}, input.{{cls}}"
+    # Fallback: first valid class name, qualified by tag
+    if attrs.get("class"):
+        classes = [c for c in attrs["class"].split() if _SIMPLE_ID.match(c)]
+        if classes:
+            return f"{{tag or ('button' if is_button else 'input')}}.{{classes[0]}}"
     return ""
 
 

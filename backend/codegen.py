@@ -149,8 +149,10 @@ def generate_playwright_python(
 
 def _render_assertion(a: Dict[str, str], lit) -> str:
     t, target, value = a["type"], lit(a.get("target", "")), lit(a.get("value", ""))
+    raw_value = a.get("value", "")
+    exact = len(raw_value) <= 3 or raw_value.replace(".", "").isdigit()
     return {
-        "text_visible": f"expect(page.get_by_text({value}).first).to_be_visible()",
+        "text_visible": f"expect(page.get_by_text({value}{', exact=True' if exact else ''}).first).to_be_visible()",
         "visible": f"expect(page.locator({target}).first).to_be_visible()",
         "hidden": f"expect(page.locator({target}).first).to_be_hidden()",
         "contains_text": f"expect(page.locator({target}).first).to_contain_text({value})",

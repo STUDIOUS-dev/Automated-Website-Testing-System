@@ -123,6 +123,8 @@ def build_smart_instruction(user_input: str, scout_data: dict) -> str:
             desc_parts.append(f"    Placeholder: {attrs['placeholder']}")
         if attrs.get("name"):
             desc_parts.append(f"    Name: {attrs['name']}")
+        if el.get("context"):
+            desc_parts.append(f"    Near: {el['context']}")
         if in_iframe:
             desc_parts.append(f"    (Inside iframe: {el.get('frame_url', '')})")
 
