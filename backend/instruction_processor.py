@@ -6,25 +6,15 @@ Handles intent detection (add to cart, remove, navigate, fill, click, etc.),
 entity extraction (product names, quantities, selectors), and maps
 commands to executable Playwright actions.
 """
-import os
-import json
-from typing import List, Dict, Any, Optional
-from dotenv import load_dotenv
-from langchain_google_genai import ChatGoogleGenerativeAI
+from typing import Dict, Any
+
 from langchain_core.messages import SystemMessage, HumanMessage
 
-load_dotenv()
+import config
+from llm_utils import parse_json_response
+from codegen import normalize_steps
 
-api_key = os.getenv("ABHAY_API_KEY") or os.getenv("GOOGLE_API_KEY")
-if not api_key:
-    raise RuntimeError("GOOGLE_API_KEY (or ABHAY_API_KEY) not found in environment")
-
-os.environ["GOOGLE_API_KEY"] = api_key
-
-llm = ChatGoogleGenerativeAI(
-    model="gemini-2.5-flash",
-    temperature=0
-)
+llm = config.get_llm(temperature=0)
 
 # ==================================================
 # SYSTEM PROMPT FOR INSTRUCTION PARSING
@@ -87,15 +77,7 @@ Output format:
 """
 
 
-def clean_json_output(text: str) -> str:
-    """Remove accidental markdown/code fences from LLM output."""
-    text = text.strip()
-    if text.startswith("```"):
-        text = text.replace("```json", "").replace("```", "")
-    return text.strip()
-
-
-def parse_instruction(instruction: str, url: str, scout_data: dict = None) -> dict:
+def parse_instruction(instruction: str, url: str, scout_data: dict = None) -> Dict[str, Any]:
     """
     Parse a natural language instruction into structured test steps.
 
@@ -149,34 +131,7 @@ def parse_instruction(instruction: str, url: str, scout_data: dict = None) -> di
 
     try:
         response = llm.invoke(messages)
-        content = response.content
-
-        # Handle various response formats
-        if isinstance(content, list):
-            text_parts = []
-            for block in content:
-                if isinstance(block, str):
-                    text_parts.append(block)
-                elif isinstance(block, dict) and "text" in block:
-                    text_parts.append(block["text"])
-                else:
-                    text_parts.append(str(block))
-            content = "".join(text_parts)
-        elif isinstance(content, dict) and "text" in content:
-            content = content["text"]
-
-        cleaned = clean_json_output(str(content))
-
-        try:
-            parsed = json.loads(cleaned)
-        except json.JSONDecodeError:
-            # Try to extract JSON object
-            start = cleaned.find('{')
-            end = cleaned.rfind('}')
-            if start != -1 and end != -1:
-                parsed = json.loads(cleaned[start:end + 1])
-            else:
-                raise ValueError(f"Could not parse LLM response as JSON")
+        parsed = parse_json_response(response.content, expect=dict)
 
         # Validate structure
         if "steps" not in parsed:
@@ -187,7 +142,7 @@ def parse_instruction(instruction: str, url: str, scout_data: dict = None) -> di
             "intent": parsed.get("intent", "custom"),
             "description": parsed.get("description", "Executing instruction"),
             "entities": parsed.get("entities", {}),
-            "steps": parsed.get("steps", []),
+            "steps": normalize_steps(parsed.get("steps", [])),
         }
 
     except Exception as e:
@@ -229,39 +184,5 @@ def validate_instruction(instruction: str) -> dict:
     return {"is_valid": True}
 
 
-# Example command suggestions for the frontend
-EXAMPLE_COMMANDS = [
-    {
-        "category": "Navigation",
-        "examples": [
-            "Go to the products page",
-            "Navigate to checkout",
-            "Open the settings page",
-        ]
-    },
-    {
-        "category": "Cart Actions",
-        "examples": [
-            "Add 2 iPhones to cart",
-            "Remove AirPods from cart",
-            "Increase MacBook quantity to 3",
-            "Clear my cart",
-        ]
-    },
-    {
-        "category": "Form Interactions",
-        "examples": [
-            "Fill in the search box with 'laptop'",
-            "Select 'Large' from the size dropdown",
-            "Enter my email as test@example.com",
-        ]
-    },
-    {
-        "category": "Click Actions",
-        "examples": [
-            "Click the 'Buy Now' button",
-            "Click on the first product",
-            "Click the menu icon",
-        ]
-    },
-]
+# Kept here for backwards compatibility; the list lives in examples.py.
+from examples import EXAMPLE_COMMANDS  # noqa: E402,F401

@@ -1,14 +1,19 @@
+import os
+from pathlib import Path
+
 from playwright.sync_api import sync_playwright, expect
+
+LOGIN_PAGE = (Path(__file__).resolve().parent.parent / "login.html").as_uri()
 
 def test_login():
     with sync_playwright() as p:
         # Launch browser (set headless=False to SEE the automation)
-        browser = p.chromium.launch(headless=False)
+        browser = p.chromium.launch(headless=os.getenv("HEADLESS", "false").lower() == "true")
         page = browser.new_page()
 
         # Open the login page
         # Use file:// if it's a local HTML file
-        page.goto("file:///C:/Users/kabha/OneDrive/Desktop/Infosys/INFS_SPRNBRD/login.html")
+        page.goto(LOGIN_PAGE)
         # OR for hosted page:
         # page.goto("http://localhost:5500/login.html")
 

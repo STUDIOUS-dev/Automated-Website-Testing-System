@@ -314,27 +314,38 @@ def classify_input(attrs):
     return "unknown"
 
 
+import re
+
+_SIMPLE_ID = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
+
+
+def _q(value):
+    """Quote a value for use inside a CSS attribute selector."""
+    return json.dumps(str(value), ensure_ascii=False)
+
+
 def build_selector(el, attrs, is_button=False):
     """Build the best CSS selector for an element."""
-    # Prefer ID
+    # Prefer ID (fall back to [id=...] for IDs that aren't valid CSS identifiers)
     if attrs.get("id"):
-        return f"#{{attrs['id']}}"
+        el_id = attrs["id"]
+        return f"#{{el_id}}" if _SIMPLE_ID.match(el_id) else f"[id={{_q(el_id)}}]"
     # Then data-testid
     if attrs.get("data-testid"):
-        return f"[data-testid='{{attrs['data-testid']}}']"
+        return f"[data-testid={{_q(attrs['data-testid'])}}]"
     # Then name
     if attrs.get("name"):
         tag = "input" if not is_button else "*"
-        return f"{{tag}}[name='{{attrs['name']}}']"
+        return f"{{tag}}[name={{_q(attrs['name'])}}]"
     # Then type + placeholder
     if attrs.get("placeholder"):
-        return f"input[placeholder='{{attrs['placeholder']}}']"
+        return f"input[placeholder={{_q(attrs['placeholder'])}}]"
     # Fallback: try aria-label
     if attrs.get("aria-label"):
-        return f"[aria-label='{{attrs['aria-label']}}']"
+        return f"[aria-label={{_q(attrs['aria-label'])}}]"
     # Fallback: for buttons/submit inputs, use value attribute
     if attrs.get("value") and is_button:
-        return f"input[value='{{attrs['value']}}']"
+        return f"input[value={{_q(attrs['value'])}}]"
     # Fallback: for submit inputs, use type
     if attrs.get("type") == "submit":
         return "input[type='submit']"

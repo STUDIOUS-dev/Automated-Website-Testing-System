@@ -12,46 +12,33 @@ All graph nodes are synchronous. The 'execute' node calls
 PlaywrightExecutor.execute_test() which spawns a subprocess
 (avoiding any asyncio / Windows event-loop issues).
 """
-import os
 import json
-from typing import List, Dict, Any, Optional, TypedDict
-from dotenv import load_dotenv
-from langchain_google_genai import ChatGoogleGenerativeAI
+from typing import List, Dict, Any, TypedDict
+
 from langchain_core.messages import SystemMessage, HumanMessage
 from langgraph.graph import StateGraph, END
 
-# Import project modules
+import config
 from llm_assertion_generator import LLMAssertionGenerator
 from assertion_generator import AssertionGenerator
 from playwright_executor import PlaywrightExecutor
 from page_scout import scout_page
-
-# ==================================================
-# ENV SETUP
-# ==================================================
-
-load_dotenv()
-
-api_key = os.getenv("ABHAY_API_KEY")
-if api_key:
-    os.environ["GOOGLE_API_KEY"] = api_key
-
-if not os.getenv("GOOGLE_API_KEY"):
-    raise RuntimeError("GOOGLE_API_KEY (or ABHAY_API_KEY) not found in environment")
+from llm_utils import parse_json_response
+from codegen import (
+    generate_playwright_python,
+    normalize_steps,
+    substitute_placeholders,
+)
 
 # ==================================================
 # MODEL SETUP
 # ==================================================
 
-llm = ChatGoogleGenerativeAI(
-    model="gemini-2.5-flash",
-    temperature=0
-)
+llm = config.get_llm(temperature=0)
 
-# Initialize components
 assertion_gen_rule = AssertionGenerator()
-assertion_gen_llm = LLMAssertionGenerator(api_key=os.environ["GOOGLE_API_KEY"])
-executor = PlaywrightExecutor(headless=True, slow_mo=500)
+assertion_gen_llm = LLMAssertionGenerator()
+executor = PlaywrightExecutor(headless=config.HEADLESS, slow_mo=config.SLOW_MO_MS)
 
 # ==================================================
 # SYSTEM PROMPT
@@ -83,6 +70,8 @@ IMPORTANT RULES:
 - Do NOT invent selectors. Only use selectors that appear in the page elements list.
 - Match fields by their "role" (username, password, email, phone, submit).
 - For the submit/login button, use the selector from the element with role "submit".
+- Values written like {{USERNAME}} or {{PASSWORD}} are placeholders. Copy them
+  into "value" EXACTLY as written; never replace or guess them.
 
 Output format:
 [
@@ -95,56 +84,13 @@ Output format:
 ]
 """
 
-def clean_json_output(text: str) -> str:
-    """Remove accidental markdown/code fences."""
-    text = text.strip()
-    if text.startswith("```"):
-        text = text.replace("```json", "").replace("```", "")
-    return text.strip()
-
-
 def parse_with_llm(instruction: str) -> List[Dict[str, Any]]:
     messages = [
         SystemMessage(content=SYSTEM_PROMPT),
         HumanMessage(content=instruction),
     ]
-
     response = llm.invoke(messages)
-    content = response.content
-
-    if isinstance(content, list):
-        text_parts = []
-        for block in content:
-            if isinstance(block, str):
-                text_parts.append(block)
-            elif isinstance(block, dict) and "text" in block:
-                text_parts.append(block["text"])
-            else:
-                text_parts.append(str(block))
-        content = "".join(text_parts)
-    elif isinstance(content, dict) and "text" in content:
-        content = content["text"]
-
-    cleaned = clean_json_output(str(content))
-
-    try:
-        parsed = json.loads(cleaned)
-    except json.JSONDecodeError as e:
-        print(f"Failed to parse JSON: {cleaned}")
-        start = cleaned.find('[')
-        end = cleaned.rfind(']')
-        if start != -1 and end != -1:
-            try:
-                parsed = json.loads(cleaned[start:end+1])
-            except Exception:
-                raise ValueError(f"Invalid JSON from LLM: {e}")
-        else:
-            raise ValueError(f"Invalid JSON from LLM: {e}")
-
-    if not isinstance(parsed, list):
-        raise ValueError("Parsed output is not a list")
-
-    return parsed
+    return parse_json_response(response.content, expect=list)
 
 
 def build_smart_instruction(user_input: str, scout_data: dict) -> str:
@@ -197,67 +143,31 @@ IMPORTANT: Use the EXACT selectors listed above. Do NOT use generic selectors li
     return enhanced
 
 # ==================================================
-# PLAYWRIGHT CODE GENERATOR  (for display / export)
-# ==================================================
-
-def generate_playwright_python(commands: List[Dict[str, Any]]) -> str:
-    lines = [
-        "from playwright.sync_api import sync_playwright",
-        "",
-        "def run_test():",
-        "    with sync_playwright() as p:",
-        "        browser = p.chromium.launch(headless=False)",
-        "        page = browser.new_page()",
-        ""
-    ]
-
-    for cmd in commands:
-        action = cmd.get("action")
-        target = cmd.get("target")
-        value = cmd.get("value")
-
-        if action == "open":
-            lines.append(f"        page.goto('{target}')")
-        elif action == "fill":
-            lines.append(f"        page.fill('{target}', '{value}')")
-        elif action == "click":
-            lines.append(f"        page.click('{target}')")
-        elif action == "wait":
-            lines.append(f"        page.wait_for_timeout({int(value)})")
-
-    lines.append("")
-    lines.append("        browser.close()")
-    lines.append("")
-    lines.append("if __name__ == '__main__':")
-    lines.append("    run_test()")
-
-    return "\n".join(lines)
-
-# ==================================================
 # LANGGRAPH STATE
 # ==================================================
 
-class AgentState(TypedDict):
+class AgentState(TypedDict, total=False):
     user_input: str
+    # Placeholder token -> real value (e.g. "{{PASSWORD}}" -> "s3cret").
+    # Only the executor sees real values; the LLM and generated code don't.
+    secrets: Dict[str, str]
     scout_data: Dict[str, Any]
     parsed_commands: List[Dict[str, Any]]
     generated_code: str
     execution_results: Dict[str, Any]
 
 # ==================================================
-# LANGGRAPH NODES  (all synchronous)
+# LANGGRAPH NODES  (all synchronous; each returns a partial state update)
 # ==================================================
 
-def scout_node(state: AgentState) -> AgentState:
+def scout_node(state: AgentState) -> dict:
     """Navigate to the target URL and extract form elements."""
     print("-> Scouting target page for form elements...")
     scout_data = {}
 
-    # Extract the URL from user_input
     url = ""
     for word in state["user_input"].split():
-        if word.startswith("http://") or word.startswith("https://"):
-            # Clean trailing punctuation
+        if word.startswith(("http://", "https://")):
             url = word.rstrip(".,;!?")
             break
 
@@ -265,8 +175,7 @@ def scout_node(state: AgentState) -> AgentState:
         print(f"   Scouting URL: {url}")
         scout_data = scout_page(url)
         if scout_data.get("success"):
-            n_elements = len(scout_data.get("elements", []))
-            print(f"   Found {n_elements} form element(s) on the page")
+            print(f"   Found {len(scout_data.get('elements', []))} form element(s) on the page")
             for el in scout_data.get("elements", []):
                 print(f"     - {el.get('role', '?'):10s} -> {el.get('selector', '?')}")
         else:
@@ -274,47 +183,36 @@ def scout_node(state: AgentState) -> AgentState:
     else:
         print("   Could not extract URL from user input")
 
-    return {
-        "user_input": state["user_input"],
-        "scout_data": scout_data,
-        "parsed_commands": [],
-        "generated_code": "",
-        "execution_results": {}
-    }
+    return {"scout_data": scout_data}
 
 
-def parse_node(state: AgentState) -> AgentState:
+def parse_node(state: AgentState) -> dict:
     """Parse user input + scout data into structured commands via LLM."""
-    print(f"-> Parsing user input with page context...")
+    print("-> Parsing user input with page context...")
     try:
-        # Enhance the instruction with actual page element info
         enhanced_input = build_smart_instruction(
-            state["user_input"],
-            state.get("scout_data", {})
+            state["user_input"], state.get("scout_data", {})
         )
-        commands = parse_with_llm(enhanced_input)
+        commands = normalize_steps(parse_with_llm(enhanced_input))
+        error = None
     except Exception as e:
         print(f"   Parsing error: {e}")
-        commands = []
+        commands, error = [], f"Could not parse test steps: {e}"
 
-    return {
-        "user_input": state["user_input"],
-        "scout_data": state.get("scout_data", {}),
-        "parsed_commands": commands,
-        "generated_code": "",
-        "execution_results": {}
-    }
+    update = {"parsed_commands": commands}
+    if error:
+        update["execution_results"] = {
+            "status": "FAIL", "error": error, "details": [f"[FAIL] {error}"],
+        }
+    return update
 
 
-def enrich_node(state: AgentState) -> AgentState:
+def enrich_node(state: AgentState) -> dict:
     print("-> Enriching commands with assertions...")
-    commands = state["parsed_commands"]
     enriched = []
-
-    for cmd in commands:
+    for cmd in state["parsed_commands"]:
         new_cmd = cmd.copy()
         assertions = []
-
         try:
             assertions = assertion_gen_rule.generate_assertions(new_cmd)
         except Exception as e:
@@ -329,41 +227,29 @@ def enrich_node(state: AgentState) -> AgentState:
 
         new_cmd["assertions"] = assertions
         enriched.append(new_cmd)
-
-    return {
-        "user_input": state["user_input"],
-        "scout_data": state.get("scout_data", {}),
-        "parsed_commands": enriched,
-        "generated_code": "",
-        "execution_results": {}
-    }
+    return {"parsed_commands": enriched}
 
 
-def generate_node(state: AgentState) -> AgentState:
+def generate_node(state: AgentState) -> dict:
     print("-> Generating Playwright code...")
-    code = generate_playwright_python(state["parsed_commands"])
-    return {
-        "user_input": state["user_input"],
-        "scout_data": state.get("scout_data", {}),
-        "parsed_commands": state["parsed_commands"],
-        "generated_code": code,
-        "execution_results": {}
-    }
+    # Steps still hold placeholders here, so no secrets reach the code.
+    return {"generated_code": generate_playwright_python(state["parsed_commands"])}
 
 
-def execute_node(state: AgentState) -> AgentState:
+def execute_node(state: AgentState) -> dict:
     """Run Playwright via subprocess (no asyncio conflict)."""
-    print("-> Executing test in browser (subprocess)...")
-    results = {}
-    try:
-        # Extract the login URL from the parsed commands for verification
-        login_url = ""
-        for cmd in state["parsed_commands"]:
-            if cmd.get("action") == "open":
-                login_url = cmd.get("target", "")
-                break
+    if not state["parsed_commands"]:
+        return {}
 
-        results = executor.execute_test(state["parsed_commands"], login_url=login_url, is_login_test=True)
+    print("-> Executing test in browser (subprocess)...")
+    try:
+        steps = substitute_placeholders(
+            state["parsed_commands"], state.get("secrets") or {}
+        )
+        login_url = next(
+            (c.get("target", "") for c in steps if c.get("action") == "open"), ""
+        )
+        results = executor.execute_test(steps, login_url=login_url, is_login_test=True)
         print(f"   Execution Status: {results.get('status', 'UNKNOWN')}")
         if results.get("error"):
             print(f"   Error: {results['error']}")
@@ -371,13 +257,7 @@ def execute_node(state: AgentState) -> AgentState:
         print(f"   Execution Layer Error: {e}")
         results = {"status": "FAIL", "error": str(e), "details": [f"[FAIL] {e}"]}
 
-    return {
-        "user_input": state["user_input"],
-        "scout_data": state.get("scout_data", {}),
-        "parsed_commands": state["parsed_commands"],
-        "generated_code": state["generated_code"],
-        "execution_results": results
-    }
+    return {"execution_results": results}
 
 # ==================================================
 # GRAPH DEFINITION
@@ -407,31 +287,22 @@ app = graph.compile()
 if __name__ == "__main__":
     test_case = """
     Open the login page at https://www.saucedemo.com/.
-    Enter username as standard_user.
-    Enter password as secret_sauce.
+    Enter username as {{USERNAME}}.
+    Enter password as {{PASSWORD}}.
     Click the login button.
     """
 
     print("Starting Agent...")
-    try:
-        result = app.invoke({
-            "user_input": test_case,
-            "scout_data": {},
-            "parsed_commands": [],
-            "generated_code": "",
-            "execution_results": {}
-        })
+    result = app.invoke({
+        "user_input": test_case,
+        "secrets": {"{{USERNAME}}": "standard_user", "{{PASSWORD}}": "secret_sauce"},
+        "scout_data": {},
+        "parsed_commands": [],
+        "generated_code": "",
+        "execution_results": {},
+    })
 
-        print("\n============= GENERATED PLAYWRIGHT CODE ==============\n")
-        print(result["generated_code"])
-
-        print("\n============= EXECUTION RESULTS ==============\n")
-        print(json.dumps(result["execution_results"], indent=2))
-
-        output_file = "generated_test_script.py"
-        with open(output_file, "w") as f:
-            f.write(result["generated_code"])
-        print(f"\n[INFO] Generated code saved to {output_file}")
-
-    except Exception as e:
-        print(f"\n[ERROR] execution failed: {e}")
+    print("\n============= GENERATED PLAYWRIGHT CODE ==============\n")
+    print(result["generated_code"])
+    print("\n============= EXECUTION RESULTS ==============\n")
+    print(json.dumps(result["execution_results"], indent=2))

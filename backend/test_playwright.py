@@ -1,13 +1,15 @@
 import os
 import pytest
 import sys
+from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(BASE_DIR)
 SCREENSHOT_DIR = os.path.join(BASE_DIR, "screenshots")
-LOGIN_PAGE = f"file:///{os.path.join(PROJECT_ROOT, 'login.html').replace(os.sep, '/')}"
+LOGIN_PAGE = Path(PROJECT_ROOT, "login.html").as_uri()
+HEADLESS = os.getenv("HEADLESS", "true").lower() not in ("0", "false", "no")
 
 
 @pytest.fixture(scope="session")
@@ -18,7 +20,7 @@ def playwright_instance():
 
 @pytest.fixture(scope="session")
 def browser(playwright_instance):
-    browser = playwright_instance.chromium.launch(headless=False)
+    browser = playwright_instance.chromium.launch(headless=HEADLESS)
     yield browser
     browser.close()
 

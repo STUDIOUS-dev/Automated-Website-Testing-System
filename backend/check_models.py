@@ -1,12 +1,11 @@
-import os
-from dotenv import load_dotenv
 import google.generativeai as genai
 
-load_dotenv()
-api_key = os.getenv("ABHAY_API_KEY")
+import config
+
+api_key = config.GOOGLE_API_KEY
 
 if not api_key:
-    print("No API key found in .env (ABHAY_API_KEY)")
+    print("No API key found in backend/.env (GOOGLE_API_KEY)")
 else:
     print(f"Using API Key: {api_key[:5]}...")
     genai.configure(api_key=api_key)
