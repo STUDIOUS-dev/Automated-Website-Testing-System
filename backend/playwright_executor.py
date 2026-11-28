@@ -13,6 +13,39 @@ import json
 import datetime
 import subprocess
 import tempfile
+import time
+import uuid
+
+from assertion_generator import describe_assertion, validate_assertion
+
+
+def prune_screenshots(directory: str, keep: int, max_age_hours: float = 0) -> int:
+    """
+    Delete old result screenshots: everything beyond the newest `keep`
+    files, and anything older than `max_age_hours` (if > 0).
+    Returns the number of files removed.
+    """
+    try:
+        entries = [
+            e for e in os.scandir(directory)
+            if e.is_file() and e.name.startswith("result_") and e.name.endswith(".png")
+        ]
+    except FileNotFoundError:
+        return 0
+
+    entries.sort(key=lambda e: e.stat().st_mtime, reverse=True)
+    cutoff = time.time() - max_age_hours * 3600 if max_age_hours > 0 else None
+    removed = 0
+    for i, entry in enumerate(entries):
+        too_many = i >= max(keep, 1)  # never delete the newest (current) one
+        too_old = cutoff is not None and entry.stat().st_mtime < cutoff
+        if too_many or too_old:
+            try:
+                os.remove(entry.path)
+                removed += 1
+            except OSError:
+                pass
+    return removed
 
 
 class PlaywrightExecutor:
@@ -45,11 +78,27 @@ class PlaywrightExecutor:
 
         # Create screenshots directory
         screenshots_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "screenshots")
-        if not os.path.exists(screenshots_dir):
-            os.makedirs(screenshots_dir)
+        os.makedirs(screenshots_dir, exist_ok=True)
 
+        # Unique name so concurrent runs never overwrite each other's screenshots.
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        screenshot_path = os.path.join(screenshots_dir, f"result_{timestamp}.png")
+        screenshot_path = os.path.join(
+            screenshots_dir, f"result_{timestamp}_{uuid.uuid4().hex[:8]}.png"
+        )
+
+        # Validate assertions and give each a readable label for the report.
+        prepared = []
+        for step in test_steps:
+            step = dict(step)
+            checks = []
+            for raw in step.get("assertions") or []:
+                a = validate_assertion(raw)
+                if a:
+                    a["label"] = describe_assertion(a)
+                    checks.append(a)
+            step["assertions"] = checks
+            prepared.append(step)
+        test_steps = prepared
 
         # Build and write the runner script to a temp file
         runner_code = self._build_runner_script(test_steps, screenshot_path, login_url, is_login_test)
@@ -165,6 +214,34 @@ def find_error_on_page(page):
             continue
     return None
 
+ASSERT_TIMEOUT_MS = 5000
+
+def check_assertion(page, a):
+    """Run one structured assertion; raises AssertionError if it does not hold."""
+    from playwright.sync_api import expect
+    import re as _re
+    t, target, value = a["type"], a.get("target", ""), a.get("value", "")
+    opts = {{"timeout": ASSERT_TIMEOUT_MS}}
+    if t == "text_visible":
+        # Short values ("1", "OK") must match an element's whole text,
+        # otherwise "1" would also match "10" or "$19.99".
+        exact = len(value) <= 3 or value.replace(".", "").isdigit()
+        expect(page.get_by_text(value, exact=exact).first).to_be_visible(**opts)
+    elif t == "visible":
+        expect(page.locator(target).first).to_be_visible(**opts)
+    elif t == "hidden":
+        expect(page.locator(target).first).to_be_hidden(**opts)
+    elif t == "contains_text":
+        expect(page.locator(target).first).to_contain_text(value, **opts)
+    elif t == "has_value":
+        expect(page.locator(target).first).to_have_value(value, **opts)
+    elif t == "url_contains":
+        expect(page).to_have_url(_re.compile(_re.escape(value)), **opts)
+    elif t == "title_contains":
+        expect(page).to_have_title(_re.compile(_re.escape(value)), **opts)
+    else:
+        raise AssertionError(f"Unknown assertion type: {{t}}")
+
 def run_test():
     from playwright.sync_api import sync_playwright
 
@@ -246,24 +323,21 @@ def run_test():
                 except Exception:
                     pass
 
-                # Try role-based heuristics
-                try:
-                    lower = selector.lower()
-                    if any(kw in lower for kw in ["submit", "button", "login", "sign", "continue"]):
-                        loc = page.get_by_role("button")
-                        if loc.count() > 0:
-                            loc.nth(0).wait_for(state="visible", timeout=timeout)
-                            return loc.nth(0)
-                except Exception:
-                    pass
-
-                raise Exception(f"Could not find element: {{selector}}")
+                # NOTE: there is deliberately no "click any button" fallback.
+                # Guessing a different element can turn a real failure into a
+                # false PASS, so an element that can't be found fails the step.
+                raise Exception(f"Element not found on the page: {{selector}} (tried CSS, placeholder, label and visible text)")
 
             for idx, step in enumerate(test_steps):
                 action = step.get("action")
                 target = step.get("target")
                 value = step.get("value", "")
-                step_label = f"Step {{idx + 1}}: {{action}} {{target or ''}}"
+                if action == "wait":
+                    step_label = f"Step {{idx + 1}}: wait {{value}} ms"
+                elif action == "press":
+                    step_label = f"Step {{idx + 1}}: press {{value or 'Enter'}}"
+                else:
+                    step_label = f"Step {{idx + 1}}: {{action}} {{target or ''}}".rstrip()
 
                 # Guard: empty selector for actions that need one
                 if action in ("click", "fill") and not target:
@@ -292,22 +366,18 @@ def run_test():
                     elif action == "click":
                         loc = smart_locator(page, target)
                         url_before_login = page.url
-                        # Attempt click and handle potential new page/window
-                        try:
-                            with context.expect_page(timeout=3000) as page_info:
-                                loc.click()
-                            new_page = page_info.value
-                            # switch to new page if opened
-                            if new_page:
-                                page = new_page
-                                page.wait_for_load_state("domcontentloaded", timeout=10000)
-                        except Exception:
-                            # no new page opened, proceed normally
-                            try:
-                                loc.click()
-                            except Exception:
-                                raise
+                        # Click exactly once. If the click opens a new tab/window,
+                        # follow it. (Previously a click that did not open a new
+                        # page was retried, so every button was clicked twice.)
+                        pages_before = len(context.pages)
+                        loc.click()
                         page.wait_for_timeout(1500)
+                        if len(context.pages) > pages_before:
+                            page = context.pages[-1]
+                            try:
+                                page.wait_for_load_state("domcontentloaded", timeout=10000)
+                            except Exception:
+                                pass
 
                     elif action == "fill":
                         loc = smart_locator(page, target)
@@ -322,13 +392,17 @@ def run_test():
                     elif action == "scroll":
                         direction = -300 if value == "up" else 300
                         if target:
-                            page.locator(target).evaluate(f"el => el.scrollBy(0, {{direction}})")
+                            page.locator(target).first.evaluate(f"el => el.scrollBy(0, {{direction}})")
                         else:
                             page.evaluate(f"window.scrollBy(0, {{direction}})")
                         page.wait_for_timeout(300)
 
                     elif action == "wait":
-                        page.wait_for_timeout(int(value))
+                        try:
+                            wait_ms = min(max(int(float(value)), 0), 30000)
+                        except (TypeError, ValueError):
+                            wait_ms = 1000
+                        page.wait_for_timeout(wait_ms)
 
                     elif action == "press":
                         page.keyboard.press(value or "Enter")
@@ -337,6 +411,17 @@ def run_test():
                     results["steps_executed"] += 1
                     results["details"].append(f"[PASS] {{step_label}}")
 
+                    for a in step.get("assertions") or []:
+                        try:
+                            check_assertion(page, a)
+                        except AssertionError as check_err:
+                            first_line = str(check_err).strip().splitlines()[0] if str(check_err).strip() else ""
+                            results["details"].append(f"[FAIL] Check: {{a['label']}}")
+                            raise AssertionError(f"Check failed after step {{idx + 1}}: {{a['label']}}. {{first_line}}")
+                        results["details"].append(f"[PASS] Check: {{a['label']}}")
+
+                except AssertionError:
+                    raise
                 except Exception as step_err:
                     results["details"].append(f"[FAIL] {{step_label}} - {{str(step_err)}}")
                     raise
@@ -355,35 +440,35 @@ def run_test():
                 page.wait_for_timeout(500)
                 url_after_login = page.url
 
-                # 1. Check for visible error messages on the page
+                # Signals: an on-page error, whether the URL changed, and
+                # whether a password field is still visible.
                 error_text = find_error_on_page(page)
-                if error_text:
+                norm_before = (url_before_login or "").split("#")[0].rstrip("/")
+                norm_after = (url_after_login or "").split("#")[0].rstrip("/")
+                url_changed = bool(norm_before) and norm_before != norm_after
+                password_visible = False
+                try:
+                    pw = page.locator("input[type='password']")
+                    password_visible = any(
+                        pw.nth(i).is_visible() for i in range(min(pw.count(), 5))
+                    )
+                except Exception:
+                    pass
+                still_on_login = password_visible and not url_changed
+
+                if error_text and password_visible:
                     results["status"] = "FAIL"
                     results["error"] = f"Login failed: {{error_text}}"
-                    results["details"].append(f"[FAIL] Login verification: error message detected on page")
+                    results["details"].append("[FAIL] Login verification: error message detected on page")
                     results["details"].append(f"[INFO] Error message: {{error_text}}")
-
-                # 2. Check if URL changed (successful login usually redirects)
-                elif url_before_login and url_after_login:
-                    # Normalize URLs for comparison (strip trailing slashes)
-                    norm_before = url_before_login.rstrip("/")
-                    norm_after = url_after_login.rstrip("/")
-                    if norm_before == norm_after:
-                        # URL didn't change — likely login failed silently
-                        page_title = page.title().lower()
-                        page_text = page.inner_text("body")[:500].lower()
-
-                        login_keywords = ["login", "sign in", "log in", "signin", "authenticate"]
-                        still_on_login = any(kw in page_title or kw in page_text[:200] for kw in login_keywords)
-
-                        if still_on_login:
-                            results["status"] = "FAIL"
-                            results["error"] = "Login failed: page did not navigate away from the login page. Credentials may be incorrect."
-                            results["details"].append("[FAIL] Login verification: still on login page after submission")
-                        else:
-                            results["details"].append("[PASS] Login verification: page content changed")
-                    else:
-                        results["details"].append(f"[PASS] Login verification: redirected to {{url_after_login}}")
+                elif still_on_login:
+                    results["status"] = "FAIL"
+                    results["error"] = "Login failed: still on the login page after submission. Credentials may be incorrect."
+                    results["details"].append("[FAIL] Login verification: login form still visible and URL unchanged")
+                elif url_changed:
+                    results["details"].append(f"[PASS] Login verification: redirected to {{url_after_login}}")
+                else:
+                    results["details"].append("[PASS] Login verification: login form no longer visible")
             else:
                 # For non-login tests, just wait for page to settle
                 try:
@@ -399,7 +484,7 @@ def run_test():
 
     except Exception as e:
         results["status"] = "FAIL"
-        results["error"] = f"{{type(e).__name__}}: {{str(e)}}"
+        results["error"] = str(e) if isinstance(e, AssertionError) else f"{{type(e).__name__}}: {{str(e)}}"
         try:
             if "page" in dir() and page:
                 page.screenshot(path=screenshot_path)

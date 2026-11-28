@@ -23,7 +23,7 @@ INFS_SPRNBRD/
 │   ├── llm_assertion_generator.py     # LLM-based assertion generation
 │   ├── assertion_generator.py         # Rule-based assertion generation
 │   ├── requirements.txt               # Python dependencies
-│   ├── .env                           # API keys (ABHAY_API_KEY)
+│   ├── .env                           # API key (GOOGLE_API_KEY), copied from .env.example
 │   └── screenshots/                   # Test execution screenshots
 │
 ├── frontend/                          # React Frontend
@@ -42,7 +42,7 @@ INFS_SPRNBRD/
 ## <img src="../assets/icons/rocket.svg" alt="Quick Start" width="18" height="18"> Quick Start
 
 ### Prerequisites
-- Python 3.8+
+- Python 3.10+
 - Node.js 16+
 - Google Gemini API key
 
@@ -57,7 +57,7 @@ pip install -r requirements.txt
 playwright install chromium
 
 # Create .env file with your API key
-# Add: ABHAY_API_KEY=your_google_api_key_here
+cp .env.example .env   # then set GOOGLE_API_KEY
 
 # Start the server
 python main.py
@@ -135,7 +135,6 @@ Key improvements:
 {
   "username": "string",
   "password": "string",
-  "phone": "string (optional)",
   "url": "https://example.com"
 }
 ```

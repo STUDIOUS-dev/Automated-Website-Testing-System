@@ -70,7 +70,9 @@ The test suite has been updated with **diverse websites and different testing sc
 
 ---
 
-## Test Suite Tests (6 Quick Tests)
+## Quick Scenarios
+
+Type any of these into the **Instruction Box** tab together with the site URL.
 
 | # | Test Name | Website | Type | Difficulty |
 |---|-----------|---------|------|------------|
@@ -83,7 +85,7 @@ The test suite has been updated with **diverse websites and different testing sc
 
 ---
 
-## Testing Panel Scenarios (10 Detailed Tests)
+## Detailed Scenarios
 
 ### E-Commerce Category (4 tests)
 1. **Complete Purchase Flow** (Sauce Demo)
@@ -224,14 +226,8 @@ You can easily add more tests with:
 
 ## Quick Reference
 
-**For Quick Testing:** Use **Test Suite** tab
-- 6 standardized tests
-- One-click execution
-- Fast feedback
+**Login checks:** use the **Login Test** tab with the site URL and credentials.
 
-**For Deep Learning:** Use **Testing Panel** tab
-- 10 diverse scenarios
-- Category filtering
-- Detailed instructions
-- Difficulty levels
+**Everything else:** use the **Instruction Box** tab and describe the scenario in
+plain English, e.g. "Select 'Option 2' from the dropdown and verify it shows 'Option 2'".
 

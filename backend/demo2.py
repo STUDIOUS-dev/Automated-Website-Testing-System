@@ -1,8 +1,9 @@
+from pathlib import Path
 import os
 import pytest
 from playwright.sync_api import sync_playwright, expect
 
-LOGIN_PAGE = "file:///C:/Users/kabha/OneDrive/Desktop/Infosys/INFS_SPRNBRD/login.html"
+LOGIN_PAGE = (Path(__file__).resolve().parent.parent / "login.html").as_uri()
 SCREENSHOT_DIR = "screenshots"
 
 

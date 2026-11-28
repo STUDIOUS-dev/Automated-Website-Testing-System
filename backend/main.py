@@ -1,118 +1,172 @@
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
-from typing import Optional, List
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-import uvicorn
 import os
 import sys
-from dotenv import load_dotenv
+from typing import Optional
+from urllib.parse import urlparse
 
-# Add current directory to path to allow imports
+import uvicorn
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, field_validator
+
+# Allow `python main.py` from any working directory.
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
-# Load env variables
-load_dotenv()
+import config  # noqa: E402  (loads backend/.env)
+from codegen import generate_playwright_python  # noqa: E402
 
-# Import the agent application
-try:
-    from playwright_agent import app as agent_app
-except ImportError as e:
-    print(f"Error importing playwright_agent: {e}")
-    agent_app = None
+# Placeholder tokens sent to the LLM instead of the real credentials.
+USERNAME_TOKEN = "{{USERNAME}}"
+PASSWORD_TOKEN = "{{PASSWORD}}"
 
 app = FastAPI(
     title="Automated Website Testing",
     description="AI-powered website login testing with Playwright",
-    version="3.0.0"
+    version="3.1.0",
 )
 
-# CORS for frontend
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=config.ALLOWED_ORIGINS,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
 )
 
-# Mount screenshots directory to serve images
-screenshots_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "screenshots")
-if not os.path.exists(screenshots_dir):
-    os.makedirs(screenshots_dir)
-app.mount("/screenshots", StaticFiles(directory=screenshots_dir), name="screenshots")
+os.makedirs(config.SCREENSHOTS_DIR, exist_ok=True)
+
+
+def cleanup_screenshots():
+    from playwright_executor import prune_screenshots
+    prune_screenshots(
+        config.SCREENSHOTS_DIR, config.SCREENSHOT_KEEP, config.SCREENSHOT_MAX_AGE_HOURS
+    )
+
+
+cleanup_screenshots()
+app.mount("/screenshots", StaticFiles(directory=config.SCREENSHOTS_DIR), name="screenshots")
+
+
+def _validate_http_url(value: str) -> str:
+    value = value.strip()
+    parsed = urlparse(value)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("URL must be a full http:// or https:// address")
+    return value
 
 
 class TestRequest(BaseModel):
-    username: str
-    password: str
-    phone: Optional[str] = None
     url: str
+    username: str = Field(min_length=1, max_length=256)
+    password: str = Field(min_length=1, max_length=256)
+
+    @field_validator("url")
+    @classmethod
+    def check_url(cls, v: str) -> str:
+        return _validate_http_url(v)
 
 
 class InstructionRequest(BaseModel):
-    instruction: str
     url: str
+    instruction: str
 
+    @field_validator("url")
+    @classmethod
+    def check_url(cls, v: str) -> str:
+        return _validate_http_url(v)
+
+
+# --------------------------------------------------------------------------
+# Lazy-loaded LLM components, so the server can start (and /api/health can
+# report the problem) even if the API key is missing.
+# --------------------------------------------------------------------------
+_agent_app = None
+_load_error: Optional[str] = None
+
+
+def get_agent():
+    global _agent_app, _load_error
+    if _agent_app is None:
+        try:
+            from playwright_agent import app as agent_app
+            _agent_app, _load_error = agent_app, None
+        except Exception as e:  # missing key, missing package, ...
+            _load_error = str(e)
+            raise HTTPException(status_code=503, detail=f"Agent not available: {e}")
+    return _agent_app
+
+
+def get_instruction_processor():
+    try:
+        import instruction_processor
+        return instruction_processor
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Instruction parser not available: {e}")
+
+
+def screenshot_url(path: Optional[str]) -> Optional[str]:
+    """Return a URL (relative to the API server) for a saved screenshot."""
+    if path and os.path.isfile(path):
+        return f"/screenshots/{os.path.basename(path)}"
+    return None
+
+
+def fail_response(error: str, **extra) -> dict:
+    return {
+        "status": "FAIL",
+        "error": error,
+        "details": [f"[FAIL] {error}"],
+        "screenshot_url": None,
+        "generated_code": None,
+        **extra,
+    }
+
+
+# --------------------------------------------------------------------------
+# Routes
+# --------------------------------------------------------------------------
 
 @app.post("/api/run-test")
 def run_test(req: TestRequest):
     """
     Run a login test against the given URL.
 
-    The agent pipeline now auto-discovers form selectors:
-      1. Scout — navigates to the URL and extracts form elements
-      2. Parse — LLM uses real selectors to build test steps
-      3. Enrich — adds assertions
-      4. Generate — produces displayable Playwright code
-      5. Execute — runs the test in a subprocess
+    Pipeline: scout -> parse (LLM) -> enrich -> generate -> execute.
+    The real credentials are never sent to the LLM; it only sees the
+    placeholders, which are substituted right before execution.
     """
-    if not agent_app:
-        raise HTTPException(
-            status_code=500,
-            detail="Agent application not loaded. Check server logs."
-        )
+    agent = get_agent()
 
-    # Build GENERIC instruction — no hardcoded selectors!
-    # The scout node will discover the real selectors from the page.
     user_input = f"""
-    Open the login page at {req.url}.
-    Enter username as {req.username} in the username field.
-    Enter password as {req.password} in the password field.
+    Open the login page at {req.url}
+    Enter username as {USERNAME_TOKEN} in the username field.
+    Enter password as {PASSWORD_TOKEN} in the password field.
     Click the login/sign-in button.
     """
 
     try:
-        result = agent_app.invoke({
+        result = agent.invoke({
             "user_input": user_input,
+            "secrets": {USERNAME_TOKEN: req.username, PASSWORD_TOKEN: req.password},
             "scout_data": {},
             "parsed_commands": [],
             "generated_code": "",
-            "execution_results": {}
+            "execution_results": {},
         })
-
-        exec_results = result.get("execution_results", {})
-        status = exec_results.get("status", "UNKNOWN")
-        error = exec_results.get("error")
-        screenshot = exec_results.get("screenshot")
-        details = exec_results.get("details", [])
-
-        # Convert screenshot path to a URL the frontend can fetch
-        screenshot_url = None
-        if screenshot and os.path.isfile(screenshot):
-            filename = os.path.basename(screenshot)
-            screenshot_url = f"http://localhost:8000/screenshots/{filename}"
-
-        return {
-            "status": status,
-            "error": error,
-            "screenshot_url": screenshot_url,
-            "generated_code": result.get("generated_code"),
-            "details": details
-        }
-
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+    cleanup_screenshots()
+    exec_results = result.get("execution_results") or {}
+    if not exec_results:
+        exec_results = {"status": "FAIL", "error": "No test steps were produced."}
+
+    return {
+        "status": exec_results.get("status", "UNKNOWN"),
+        "error": exec_results.get("error"),
+        "screenshot_url": screenshot_url(exec_results.get("screenshot")),
+        "generated_code": result.get("generated_code"),
+        "details": exec_results.get("details", []),
+    }
 
 
 @app.post("/api/run-instruction")
@@ -120,135 +174,65 @@ def run_instruction(req: InstructionRequest):
     """
     Execute a natural language instruction against the given URL.
 
-    Pipeline:
-      1. Validate the instruction
-      2. Scout the target page for elements
-      3. Parse the instruction using LLM (with page context)
-      4. Execute the parsed steps via Playwright subprocess
+    Pipeline: validate -> scout page -> parse with LLM -> execute.
     """
-    from instruction_processor import (
-        parse_instruction, validate_instruction, EXAMPLE_COMMANDS
-    )
+    processor = get_instruction_processor()
     from page_scout import scout_page
     from playwright_executor import PlaywrightExecutor
 
-    # 1. Validate
-    validation = validate_instruction(req.instruction)
-    if not validation["is_valid"]:
-        return {
-            "status": "FAIL",
-            "error": validation["error"],
-            "intent": "error",
-            "description": "Validation failed",
-            "entities": {},
-            "steps_parsed": [],
-            "details": [f"[FAIL] {validation['error']}"],
-            "screenshot_url": None,
-            "generated_code": None,
-        }
+    base_fields = {"intent": "error", "description": "", "entities": {}, "steps_parsed": []}
 
-    # 2. Scout the target page
+    validation = processor.validate_instruction(req.instruction)
+    if not validation["is_valid"]:
+        return fail_response(validation["error"], **{**base_fields, "description": "Validation failed"})
+
     print(f"-> Scouting page: {req.url}")
     scout_data = scout_page(req.url)
     if scout_data.get("success"):
-        n = len(scout_data.get("elements", []))
-        print(f"   Found {n} element(s) on page")
+        print(f"   Found {len(scout_data.get('elements', []))} element(s) on page")
     else:
         print(f"   Scout warning: {scout_data.get('error', 'No elements found')}")
 
-    # 3. Parse instruction with LLM
     print(f"-> Parsing instruction: {req.instruction}")
-    parsed = parse_instruction(req.instruction, req.url, scout_data)
-
+    parsed = processor.parse_instruction(req.instruction, req.url, scout_data)
     if not parsed.get("success"):
-        return {
-            "status": "FAIL",
-            "error": parsed.get("error", "Failed to parse instruction"),
-            "intent": parsed.get("intent", "error"),
-            "description": parsed.get("description", ""),
-            "entities": parsed.get("entities", {}),
-            "steps_parsed": [],
-            "details": [f"[FAIL] {parsed.get('error', 'Parse error')}"],
-            "screenshot_url": None,
-            "generated_code": None,
-        }
+        return fail_response(
+            parsed.get("error", "Failed to parse instruction"),
+            **{**base_fields, "description": parsed.get("description", "")},
+        )
 
     steps = parsed.get("steps", [])
-    print(f"   Intent: {parsed.get('intent')}")
-    print(f"   Steps: {len(steps)}")
+    if not steps:
+        return fail_response(
+            "The instruction did not produce any executable steps.",
+            **{**base_fields, "intent": parsed.get("intent", "custom"),
+               "description": parsed.get("description", "")},
+        )
+    print(f"   Intent: {parsed.get('intent')}  Steps: {len(steps)}")
 
-    # Ensure the first step opens the URL if not already included
-    if steps and steps[0].get("action") != "open":
+    if steps[0].get("action") != "open":
         steps.insert(0, {
             "action": "open",
             "target": req.url,
             "value": "",
-            "description": f"Navigate to {req.url}"
+            "description": f"Navigate to {req.url}",
         })
 
-    # 4. Execute via Playwright subprocess
     print("-> Executing instruction steps in browser...")
-    executor = PlaywrightExecutor(headless=True, slow_mo=500)
-
-    # Convert steps to executor format (action/target/value)
-    exec_steps = []
-    for s in steps:
-        exec_steps.append({
-            "action": s.get("action", ""),
+    executor = PlaywrightExecutor(headless=config.HEADLESS, slow_mo=config.SLOW_MO_MS)
+    from assertion_generator import enrich_steps
+    steps = enrich_steps(steps)  # validates parser-provided assertions
+    exec_steps = [
+        {
+            "action": s["action"],
             "target": s.get("target", ""),
             "value": s.get("value", ""),
-        })
-
-    exec_results = executor.execute_test(exec_steps, login_url=req.url, is_login_test=False)
-
-    # Convert screenshot path to URL
-    screenshot_url = None
-    screenshot = exec_results.get("screenshot")
-    if screenshot and os.path.isfile(screenshot):
-        filename = os.path.basename(screenshot)
-        screenshot_url = f"http://localhost:8000/screenshots/{filename}"
-
-    # Build generated code from steps
-    code_lines = [
-        "from playwright.sync_api import sync_playwright",
-        "",
-        "def run_instruction():",
-        "    with sync_playwright() as p:",
-        "        browser = p.chromium.launch(headless=False)",
-        "        page = browser.new_page()",
-        ""
+            "assertions": s.get("assertions", []),
+        }
+        for s in steps
     ]
-    for s in steps:
-        action = s.get("action")
-        target = s.get("target", "")
-        value = s.get("value", "")
-        desc = s.get("description", "")
-        if desc:
-            code_lines.append(f"        # {desc}")
-        if action == "open":
-            code_lines.append(f"        page.goto('{target}')")
-        elif action == "fill":
-            code_lines.append(f"        page.fill('{target}', '{value}')")
-        elif action == "click":
-            code_lines.append(f"        page.click('{target}')")
-        elif action == "wait":
-            code_lines.append(f"        page.wait_for_timeout({int(value)})")
-        elif action == "select":
-            code_lines.append(f"        page.select_option('{target}', '{value}')")
-        elif action == "scroll":
-            direction = "-300" if value == "up" else "300"
-            if target:
-                code_lines.append(f"        page.locator('{target}').evaluate('el => el.scrollBy(0, {direction})')")
-            else:
-                code_lines.append(f"        page.evaluate('window.scrollBy(0, {direction})')")
-        elif action == "press":
-            code_lines.append(f"        page.keyboard.press('{value or 'Enter'}')")
-        code_lines.append("")
-    code_lines.append("        browser.close()")
-    code_lines.append("")
-    code_lines.append("if __name__ == '__main__':")
-    code_lines.append("    run_instruction()")
-    generated_code = "\n".join(code_lines)
+    exec_results = executor.execute_test(exec_steps, login_url=req.url, is_login_test=False)
+    cleanup_screenshots()
 
     return {
         "status": exec_results.get("status", "UNKNOWN"),
@@ -257,32 +241,38 @@ def run_instruction(req: InstructionRequest):
         "description": parsed.get("description", ""),
         "entities": parsed.get("entities", {}),
         "steps_parsed": [
-            s.get("description", f"{s.get('action')} {s.get('target', '')}")
+            s.get("description") or f"{s.get('action')} {s.get('target', '')}".strip()
             for s in steps
         ],
         "details": exec_results.get("details", []),
-        "screenshot_url": screenshot_url,
-        "generated_code": generated_code,
+        "screenshot_url": screenshot_url(exec_results.get("screenshot")),
+        "generated_code": generate_playwright_python(steps, func_name="run_instruction"),
     }
 
 
 @app.get("/api/example-commands")
 def get_example_commands():
     """Return example commands for the instruction box UI."""
-    from instruction_processor import EXAMPLE_COMMANDS
+    from examples import EXAMPLE_COMMANDS
     return {"commands": EXAMPLE_COMMANDS}
 
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "agent_loaded": agent_app is not None}
+    return {
+        "status": "ok",
+        "api_key_configured": bool(config.GOOGLE_API_KEY),
+        "model": config.GEMINI_MODEL,
+        "agent_loaded": _agent_app is not None,
+        "agent_error": _load_error,
+    }
 
 
 if __name__ == "__main__":
     uvicorn.run(
         "main:app",
-        host="0.0.0.0",
-        port=8000,
+        host=os.getenv("HOST", "127.0.0.1"),
+        port=int(os.getenv("PORT", "8000")),
         reload=True,
         reload_excludes=["tmp*", "*.tmp", "screenshots/*"],
     )

@@ -1,20 +1,16 @@
-import os
-from dotenv import load_dotenv
-import google.generativeai as genai
+"""List the Gemini models your API key can use for text generation."""
+from google import genai
 
-load_dotenv()
-api_key = os.getenv("ABHAY_API_KEY")
+import config
 
-if not api_key:
-    print("No API key found in .env (ABHAY_API_KEY)")
+if not config.GOOGLE_API_KEY:
+    print("No API key found. Set GOOGLE_API_KEY in backend/.env")
 else:
-    print(f"Using API Key: {api_key[:5]}...")
-    genai.configure(api_key=api_key)
-
-    print("\nListing available models that support generateContent:")
+    client = genai.Client(api_key=config.GOOGLE_API_KEY)
+    print("Models that support generateContent:")
     try:
-        for m in genai.list_models():
-            if 'generateContent' in m.supported_generation_methods:
-                print(f"- {m.name}")
+        for model in client.models.list():
+            if "generateContent" in (model.supported_actions or []):
+                print(f"- {model.name}")
     except Exception as e:
         print(f"Error listing models: {e}")

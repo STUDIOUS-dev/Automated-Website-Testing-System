@@ -1,14 +1,12 @@
 import { useState } from 'react';
 import './App.css';
 import InstructionBox from './InstructionBox';
-// import TestSuite from './TestSuite';
-// import TestingPanel from './TestingPanel';
+import { postJson, assetUrl } from './api';
 
 function App() {
   const [formData, setFormData] = useState({
     username: '',
     password: '',
-    phone: '',
     url: ''
   });
   const [loading, setLoading] = useState(false);
@@ -27,24 +25,10 @@ function App() {
     setError(null);
 
     try {
-      const response = await fetch('http://localhost:8000/api/run-test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData)
-      });
-
-      if (!response.ok) {
-        throw new Error(`Server error: ${response.statusText}`);
-      }
-
-      const data = await response.json();
+      const data = await postJson('/api/run-test', formData);
       setResult(data);
     } catch (err) {
-      if (err.message === 'Failed to fetch') {
-        setError('Cannot connect to the backend server. Make sure it is running on http://localhost:8000');
-      } else {
-        setError(err.message);
-      }
+      setError(err.message);
     } finally {
       setLoading(false);
     }
@@ -99,20 +83,6 @@ function App() {
             <span className="tab-icon"></span>
             Instruction Box
           </button>
-          {/* <button
-            className={`tab-btn ${activeTab === 'test-suite' ? 'active' : ''}`}
-            onClick={() => setActiveTab('test-suite')}
-          >
-            <span className="tab-icon"></span>
-            Test Suite
-          </button>
-          <button
-            className={`tab-btn ${activeTab === 'testing-panel' ? 'active' : ''}`}
-            onClick={() => setActiveTab('testing-panel')}
-          >
-            <span className="tab-icon"></span>
-            Testing Panel
-          </button> */}
         </div>
       </section>
 
@@ -156,17 +126,6 @@ function App() {
                   onChange={handleChange}
                   placeholder="••••••••"
                   required
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Phone Number (Optional)</label>
-                <input
-                  type="tel"
-                  name="phone"
-                  value={formData.phone}
-                  onChange={handleChange}
-                  placeholder="+91 00000 - 00000"
                 />
               </div>
 
@@ -227,7 +186,7 @@ function App() {
                 {result.screenshot_url && (
                   <div className="screenshot-container">
                     <h3>Screenshot</h3>
-                    <img src={result.screenshot_url} alt="Test Result Screenshot" />
+                    <img src={assetUrl(result.screenshot_url)} alt="Test Result Screenshot" />
                   </div>
                 )}
 
@@ -260,15 +219,6 @@ function App() {
           <InstructionBox />
         )}
 
-        {/* Test Suite Tab */}
-        {activeTab === 'test-suite' && (
-          <TestSuite />
-        )}
-
-        {/* Testing Panel Tab */}
-        {activeTab === 'testing-panel' && (
-          <TestingPanel />
-        )}
       </main>
     </div>
   );

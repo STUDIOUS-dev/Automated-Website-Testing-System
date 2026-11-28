@@ -1,67 +1,125 @@
-from typing import Dict, List
+"""
+Assertions: what must be true after a step runs.
+
+Assertions are plain data (never code), so they can be checked safely by the
+executor and rendered as `expect(...)` lines in the generated script:
+
+    {"type": "<type>", "target": "<css selector or ''>", "value": "<text>"}
+
+Types:
+    text_visible    -- `value` is visible somewhere on the page (values of
+                       3 chars or less, or plain numbers, must match an
+                       element's whole text)
+    visible         -- element `target` is visible
+    hidden          -- element `target` is hidden or absent
+    contains_text   -- element `target` contains text `value`
+    has_value       -- input `target` has value `value`
+    url_contains    -- current URL contains `value`
+    title_contains  -- page title contains `value`
+"""
+import re
+from typing import Dict, List, Optional
+
+ASSERTION_TYPES = {
+    "text_visible": {"target": False, "value": True},
+    "visible": {"target": True, "value": False},
+    "hidden": {"target": True, "value": False},
+    "contains_text": {"target": True, "value": True},
+    "has_value": {"target": True, "value": True},
+    "url_contains": {"target": False, "value": True},
+    "title_contains": {"target": False, "value": True},
+}
+
+
+def validate_assertion(raw) -> Optional[Dict[str, str]]:
+    """Return a clean assertion dict, or None if `raw` is not a valid one."""
+    if not isinstance(raw, dict):
+        return None
+    a_type = str(raw.get("type") or "").strip().lower()
+    spec = ASSERTION_TYPES.get(a_type)
+    if not spec:
+        return None
+    target = str(raw.get("target") or "").strip()
+    value = str(raw.get("value") if raw.get("value") is not None else "").strip()
+    if spec["target"] and not target:
+        return None
+    if spec["value"] and not value:
+        return None
+    return {"type": a_type, "target": target if spec["target"] else "", "value": value}
+
+
+def describe_assertion(a: Dict[str, str]) -> str:
+    t, target, value = a["type"], a.get("target", ""), a.get("value", "")
+    return {
+        "text_visible": f'text "{value}" is visible',
+        "visible": f"{target} is visible",
+        "hidden": f"{target} is hidden",
+        "contains_text": f'{target} contains "{value}"',
+        "has_value": f'{target} has value "{value}"',
+        "url_contains": f'URL contains "{value}"',
+        "title_contains": f'title contains "{value}"',
+    }.get(t, t)
+
+
+_QUOTED = re.compile(r"""["'“‘]([^"'”’]+)["'”’]""")
+
 
 class AssertionGenerator:
     """
-    Generates Playwright assertions based on
-    parsed expected outcomes from natural language.
+    Conservative rule-based assertions from a step's natural-language
+    `expected` field. It only produces an assertion when the expectation
+    quotes the exact text to look for, e.g.:
+
+        "The page shows 'Products'"        -> text_visible "Products"
+        "Redirected to a URL with '/home'" -> url_contains "/home"
+        "Title should be 'Dashboard'"      -> title_contains "Dashboard"
+
+    Anything vaguer is left to the LLM generator.
     """
-    def __init__(self):
-        self.visibility_keywords = ["visible", "displayed", "shown"]
-        self.hidden_keywords = ["hidden", "not visible", "disappeared"]
-        self.text_keywords = ["text", "message", "label"]
-        self.url_keywords = ["url", "redirected"]
-        self.title_keywords = ["title"]
-        self.value_keywords = ["value", "filled", "input"]
 
-    def generate_assertions(self, parsed_step: Dict) -> List[str]:
-        assertions = []
+    def generate_assertions(self, parsed_step: Dict) -> List[Dict[str, str]]:
         expected = parsed_step.get("expected")
-        target = parsed_step.get("target")
+        if not expected or not isinstance(expected, str):
+            return []
 
-        if not expected:
-            return assertions
+        quoted = _QUOTED.findall(expected)
+        if not quoted:
+            return []
+        text = quoted[-1].strip()
+        lower = expected.lower()
 
-        expected_lower = expected.lower()
+        if "url" in lower or "redirect" in lower:
+            a = {"type": "url_contains", "value": text}
+        elif "title" in lower:
+            a = {"type": "title_contains", "value": text}
+        else:
+            a = {"type": "text_visible", "value": text}
+        valid = validate_assertion(a)
+        return [valid] if valid else []
 
-        if any(word in expected_lower for word in self.visibility_keywords):
-            assertions.append(
-                f"expect(page.locator('{target}')).to_be_visible()"
-            )
-        elif any(word in expected_lower for word in self.hidden_keywords):
-            assertions.append(
-                f"expect(page.locator('{target}')).to_be_hidden()"
-            )
-        elif any(word in expected_lower for word in self.text_keywords):
-            expected_text = self._extract_expected_text(expected)
-            assertions.append(
-                f"expect(page.locator('{target}')).to_have_text('{expected_text}')"
-            )
-        elif any(word in expected_lower for word in self.url_keywords):
-            expected_url = self._extract_expected_url(expected)
-            assertions.append(
-                f"expect(page).to_have_url('{expected_url}')"
-            )
-        elif any(word in expected_lower for word in self.title_keywords):
-            expected_title = self._extract_expected_title(expected)
-            assertions.append(
-                f"expect(page).to_have_title('{expected_title}')"
-            )
-        elif any(word in expected_lower for word in self.value_keywords):
-            expected_value = self._extract_expected_value(expected)
-            assertions.append(
-                f"expect(page.locator('{target}')).to_have_value('{expected_value}')"
-            )
-        
-        return assertions
 
-    def _extract_expected_text(self, expected: str) -> str:
-        return expected.split("text")[-1].strip().strip("'\"")
+def enrich_steps(steps: List[Dict], rule_gen=None, llm_gen=None) -> List[Dict]:
+    """
+    Attach validated assertions to each step: keep any the parser already
+    produced, otherwise try the rule-based generator, then the LLM one.
+    """
+    rule_gen = rule_gen or AssertionGenerator()
+    enriched = []
+    for step in steps:
+        new_step = dict(step)
+        assertions = [a for a in map(validate_assertion, step.get("assertions") or []) if a]
 
-    def _extract_expected_url(self, expected: str) -> str:
-        return expected.split()[-1]
+        if not assertions and step.get("expected"):
+            try:
+                assertions = rule_gen.generate_assertions(new_step)
+            except Exception as e:
+                print(f"   Rule-based assertion error: {e}")
+        if not assertions and step.get("expected") and llm_gen is not None:
+            try:
+                assertions = [a for a in map(validate_assertion, llm_gen.generate_assertions(new_step)) if a]
+            except Exception as e:
+                print(f"   LLM assertion error: {e}")
 
-    def _extract_expected_title(self, expected: str) -> str:
-        return expected.split("title")[-1].strip().strip("'\"")
-
-    def _extract_expected_value(self, expected: str) -> str:
-        return expected.split("value")[-1].strip().strip("'\"")
+        new_step["assertions"] = assertions
+        enriched.append(new_step)
+    return enriched

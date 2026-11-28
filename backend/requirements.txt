@@ -1,12 +1,15 @@
-python-dotenv
-langchain-google-genai
-langchain-core
-langgraph
-playwright
-pytest
-google-generativeai
-fastapi
-uvicorn
-python-multipart
-pydantic
-requests
+# Pinned to the versions the test suite was run with (Python 3.10+).
+# Upgrade deliberately: bump a version, then run `pytest`.
+fastapi==0.165.0
+uvicorn==0.54.0
+pydantic==2.14.4
+python-dotenv==1.2.4
+langchain-core==1.8.5
+langchain-google-genai==4.5.3
+google-genai==3.6.1
+langgraph==1.2.24
+playwright==1.63.0
+
+# Testing
+pytest==9.2.0
+httpx==0.29.0  # used by FastAPI's TestClient
